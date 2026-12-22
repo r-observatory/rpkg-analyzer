@@ -298,11 +298,11 @@ backslash in brackets is a backslash). It then matches the names it matches in R
 exceptions: ranges or classes that overlap in a negated bracket, such as `[^a-cb-z]`, where R
 4.6.2 also matches some of the characters left out, and some characters outside ASCII. A
 pattern cannot be read when R rejects it, when its argument is an expression and not a string
-or a name, when it is too large once compiled, or when it uses a back reference, `\Q`, `\x`,
-`\b`, `\B`, `{,n}`, an approximate match, an option such as `(?i)`, or a repeat of something
-that holds an anchor, such as `^*` or `(^a)+`. The functions that only such a pattern could
-export then have a null `exported`, and the counts and splits above are null. Directives in
-either branch of an `if` count.
+or a name, when its groups nest more than 250 deep, when it is too large once compiled, or when
+it uses a back reference, `\Q`, `\x`, `\b`, `\B`, `{,n}`, an approximate match, an option such
+as `(?i)`, or a repeat of something that holds an anchor, such as `^*` or `(^a)+`. The
+functions that only such a pattern could export then have a null `exported`, and the counts and
+splits above are null. Directives in either branch of an `if` count.
 
 `roxygen_doc_coverage`, `undocumented_params_rate`, `value_doc_rate`, `exported_fn_test_linkage`,
 `examples_coverage_fn` and the `export` records take only the names in `export()`.

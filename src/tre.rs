@@ -5,12 +5,16 @@
 
 /// The regex that matches the strings R's `pattern` matches. None when R rejects the pattern,
 /// and for the parts of TRE not followed here: back references, `\Q`, approximate matches,
-/// `(?` other than `(?:`, `\b` and `\B`, and a repeat of anything that holds an anchor.
+/// `(?` other than `(?:`, `\b` and `\B`, a repeat of anything that holds an anchor,
+/// and groups nested more than `MAX_DEPTH` deep.
 pub fn compile(pattern: &str) -> Option<regex::Regex> {
     let mut p = Parser { re: pattern.chars().collect(), at: 0, depth: 0, anchors: 0 };
     let translated = p.expression()?;
     regex::Regex::new(&format!("(?s){translated}")).ok()
 }
+
+/// How deep groups may nest, which is also the regex crate's own limit. Each level is a call.
+const MAX_DEPTH: usize = 250;
 
 struct Parser {
     re: Vec<char>,
@@ -112,6 +116,9 @@ impl Parser {
                 return None;
             }
             self.at += 2;
+        }
+        if self.depth == MAX_DEPTH {
+            return None;
         }
         self.depth += 1;
         let inner = self.expression()?;
@@ -301,5 +308,14 @@ mod tests {
         ] {
             assert!(compile(pattern).is_none(), "{pattern}");
         }
+    }
+
+    #[test]
+    fn a_pattern_nested_past_the_limit_does_not_compile() {
+        let nested = |n: usize| format!("{}a{}", "(".repeat(n), ")".repeat(n));
+        assert!(compile(&nested(200)).is_some_and(|re| re.is_match("a")));
+        assert!(compile(&nested(251)).is_none());
+        assert!(compile(&nested(100_000)).is_none());
+        assert!(compile(&"(".repeat(100_000)).is_none());
     }
 }
