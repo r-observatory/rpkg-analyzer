@@ -4,10 +4,10 @@
 // takes (`*` alone) and reads others differently (`[\w]`, `[[a]`, `[a&&b]`).
 
 /// The regex that matches the strings R's `pattern` matches. None when R rejects the pattern,
-/// and for the parts of TRE not followed here: back references, `\Q`, approximate matches and
-/// `(?` other than `(?:`.
+/// and for the parts of TRE not followed here: back references, `\Q`, approximate matches,
+/// `(?` other than `(?:`, `\b` and `\B`, and a repeat of anything that holds an anchor.
 pub fn compile(pattern: &str) -> Option<regex::Regex> {
-    let mut p = Parser { re: pattern.chars().collect(), at: 0, depth: 0 };
+    let mut p = Parser { re: pattern.chars().collect(), at: 0, depth: 0, anchors: 0 };
     let translated = p.expression()?;
     regex::Regex::new(&format!("(?s){translated}")).ok()
 }
@@ -17,6 +17,8 @@ struct Parser {
     at: usize,
     /// How many groups are open. Outside one, `)` is an ordinary character.
     depth: usize,
+    /// How many anchors have been read: `^`, `$`, `\<` and `\>`.
+    anchors: usize,
 }
 
 impl Parser {
@@ -52,8 +54,13 @@ impl Parser {
 
     /// An atom and the repeats after it.
     fn piece(&mut self) -> Option<String> {
+        let anchors = self.anchors;
         let mut out = self.atom()?;
         while let Some(c @ ('*' | '+' | '?' | '{')) = self.peek() {
+            // TRE anchors even when the repeat takes the anchor no times; the regex crate does not.
+            if self.anchors > anchors {
+                return None;
+            }
             self.at += 1;
             let repeat = if c == '{' { self.bound()? } else { c.to_string() };
             match self.peek() {
@@ -88,9 +95,15 @@ impl Parser {
             '(' => self.group(),
             '[' => self.bracket(),
             '\\' => self.escape(),
-            '.' | '^' | '$' => Some(c.to_string()),
+            '^' | '$' => self.anchor(&c.to_string()),
+            '.' => Some(".".into()),
             _ => Some(literal(c)),
         }
+    }
+
+    fn anchor(&mut self, translated: &str) -> Option<String> {
+        self.anchors += 1;
+        Some(translated.into())
     }
 
     fn group(&mut self) -> Option<String> {
@@ -118,17 +131,16 @@ impl Parser {
             'S' => r"\S".into(),
             'd' => "[0-9]".into(),
             'D' => "[^0-9]".into(),
-            'b' => r"\b".into(),
-            'B' => r"\B".into(),
-            '<' => r"\b{start}".into(),
-            '>' => r"\b{end}".into(),
+            '<' => return self.anchor(r"\b{start}"),
+            '>' => return self.anchor(r"\b{end}"),
             't' => r"\t".into(),
             'n' => r"\n".into(),
             'r' => r"\r".into(),
             'f' => r"\x0C".into(),
             'a' => r"\x07".into(),
             'e' => r"\x1B".into(),
-            'x' | 'Q' | '0'..='9' => return None,
+            // At the ends of a name TRE holds `\b` always true and `\B` never.
+            'b' | 'B' | 'x' | 'Q' | '0'..='9' => return None,
             _ => literal(c),
         })
     }
@@ -216,7 +228,6 @@ mod tests {
         let has_foo = "foo .foo foo.bar foo_bar [.foo foo<-";
         for (pattern, names) in [
             ("*", all.as_str()),
-            ("^*", &all),
             ("*foo", has_foo),
             ("+foo", has_foo),
             ("?foo", has_foo),
@@ -254,7 +265,8 @@ mod tests {
             (r"\_", "foo_bar"),
             (r"\%", "%in%"),
             (r"\<foo", has_foo),
-            (r"\bbar", "foo.bar"),
+            ("^f[a-z]*$", "foo"),
+            ("(^f|o$)[a-z]*", "foo Foo .foo foo.bar foo_bar f1 [.foo foo<-"),
         ] {
             let re = compile(pattern).unwrap_or_else(|| panic!("{pattern} is a pattern in R"));
             let got: Vec<&str> = NAMES.into_iter().filter(|n| re.is_match(n)).collect();
@@ -275,6 +287,18 @@ mod tests {
     #[test]
     fn a_part_of_tre_that_is_not_followed_does_not_compile() {
         for pattern in [r"(o)\1", r"\Qfoo.\E", "(?i)^FOO", "foo{~1}", "a{,2}", r"\x66"] {
+            assert!(compile(pattern).is_none(), "{pattern}");
+        }
+    }
+
+    /// TRE still anchors where a repeat could leave the anchor out (`^*[a-z]` does not match
+    /// `.foo`), and has its own rule for a word boundary at the ends of a name.
+    #[test]
+    fn a_repeated_anchor_or_a_word_boundary_does_not_compile() {
+        for pattern in [
+            "^*", "^*[a-z]", "(^)*foo", "^*$", "(^|x)+a", "a$?", "^{2}", "((^a)b)*", r"(\<f)*", r"(o\>)?", r"\bbar",
+            r"\b\.foo", r"o\.\b", r"\B",
+        ] {
             assert!(compile(pattern).is_none(), "{pattern}");
         }
     }

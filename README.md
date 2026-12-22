@@ -292,13 +292,17 @@ What each figure counts:
 Up to 0.5.2, for a pattern, `n_exports`, `n_internal` and the `nse_surface` figures took only the
 functions written on one line.
 
-A pattern is the string R reads, with its escapes decoded, and it matches what it matches in R:
-R's extended regular expressions differ from Rust's (`*` alone matches everything, and a
-backslash in brackets is a backslash). A pattern cannot be read when R rejects it, when its
-argument is an expression and not a string or a name, or when it uses a back reference, `\Q`,
-`\x`, `{,n}`, an approximate match or an option such as `(?i)`. The functions that only such a
-pattern could export then have a null `exported`, and the counts and splits above are null.
-Directives in either branch of an `if` count.
+A pattern is the string R reads, with its escapes decoded, and it is read by the grammar of R's
+extended regular expressions, which differ from Rust's (`*` alone matches everything, and a
+backslash in brackets is a backslash). It then matches the names it matches in R, with two rare
+exceptions: ranges or classes that overlap in a negated bracket, such as `[^a-cb-z]`, where R
+4.6.2 also matches some of the characters left out, and some characters outside ASCII. A
+pattern cannot be read when R rejects it, when its argument is an expression and not a string
+or a name, when it is too large once compiled, or when it uses a back reference, `\Q`, `\x`,
+`\b`, `\B`, `{,n}`, an approximate match, an option such as `(?i)`, or a repeat of something
+that holds an anchor, such as `^*` or `(^a)+`. The functions that only such a pattern could
+export then have a null `exported`, and the counts and splits above are null. Directives in
+either branch of an `if` count.
 
 `roxygen_doc_coverage`, `undocumented_params_rate`, `value_doc_rate`, `exported_fn_test_linkage`,
 `examples_coverage_fn` and the `export` records take only the names in `export()`.
