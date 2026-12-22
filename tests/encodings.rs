@@ -129,3 +129,11 @@ fn the_debug_output_reads_the_same_package() {
     };
     assert_eq!(page(latin1), page(utf8));
 }
+
+#[test]
+fn a_pattern_with_a_lost_letter_is_not_read() {
+    // No Encoding says what the letter is, so what it matches is not known.
+    let namespace = latin1("export(plain)\nexportPattern(\"^é\")\n");
+    let t = tree_bytes(&[("DESCRIPTION", DESC.as_bytes()), ("NAMESPACE", &namespace), ("R/a.R", R.as_bytes())]);
+    assert_eq!(summary(&t, "release")["n_exports"], Value::Null);
+}

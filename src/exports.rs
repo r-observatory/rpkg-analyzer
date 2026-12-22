@@ -23,7 +23,9 @@ impl<'a> ExportRule<'a> {
     /// `named` is what export() lists. `patterns` is every exportPattern() argument, None where
     /// the string R makes of it is not known.
     pub fn new(named: &'a [String], patterns: &[Option<String>]) -> ExportRule<'a> {
-        let read: Vec<regex::Regex> = patterns.iter().flatten().filter_map(|p| crate::tre::compile(p)).collect();
+        // U+FFFD stands for a letter whose encoding is not known, so what it matches isn't either.
+        let known = patterns.iter().flatten().filter(|p| !p.contains(char::REPLACEMENT_CHARACTER));
+        let read: Vec<regex::Regex> = known.filter_map(|p| crate::tre::compile(p)).collect();
         ExportRule {
             named: named.iter().map(String::as_str).collect(),
             has_patterns: !patterns.is_empty(),
