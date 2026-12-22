@@ -45,7 +45,7 @@ One `summary` record per run, followed by intermediate records:
 | `summary` | package version | all scalar/aggregate metrics below |
 | `dependency` | declared dependency | `package` |
 | `export` | exported symbol | `symbol` |
-| `function` | R or compiled function | `lang` (`r`/`c`/`cpp`/`rust`/`fortran`), `name`, `file`, `line`, `loc`; R nodes also `exported`, `n_params`, `cyclocomp` |
+| `function` | R or compiled function | `lang` (`r`/`c`/`cpp`/`rust`/`fortran`), `name`, `file`, `line`, `loc`; R nodes also `exported` (null when [not known](#r-functions)), `n_params`, `cyclocomp` |
 | `call_edge` | one call-graph edge | `graph` (`r`/`native`/`c`/`rust`/`fortran`), `from`, `to` |
 | `dcf` | package version | every DESCRIPTION field verbatim (the catch-all) |
 | `release_notes` | package version, only when its NEWS has a section for it | `package_version`, `news_file`, `release_notes_source` (`news_md`, `news_rd`, `news_plain`), `release_notes` (at most 16,384 bytes, cut at a character boundary), `release_notes_truncated` |
@@ -91,7 +91,7 @@ not be read. In that last case every release-content column is NULL and only the
 follows the summary. A few detail columns are NULL when their parent says there is nothing to
 describe: `news_file` and `release_notes_source` (parent `news_present`), the `citation_*`
 columns (parent `has_citation`), the `rd_example_pages_*` breakdowns (parent
-`rd_example_pages`), `examples_coverage_fn` and its basis (an empty denominator), `n_test_units`,
+`rd_example_pages`), `examples_coverage_fn` and its basis (an empty denominator, or exports that are not known), `n_test_units`,
 `test_unit`, `n_test_blocks`, `n_test_blocks_cran_skipped` and `tests_gated_not_cran` (parent
 `test_framework_primary`), and `vignette_eval_gated` (parent `has_vignettes`). `changelog_file`
 has no parent: NULL means the release has no ChangeLog, CHANGELOG or CHANGES file.
@@ -262,6 +262,85 @@ names), `datasets` (object names from `data/datalist` or file stems),
 and its `_exported_` and `_internal_` splits; `npars_exported_mean/median`;
 `cyclocomp_mean/median/max` (cyclomatic complexity); `doclines_per_fn_mean/median`
 (Rd help-page length).
+
+A function is exported when `loadNamespace()` exports it: `export()` names it or an
+`exportPattern()` matches it, and it is not one of the names R never exports (`.onLoad`,
+`.onAttach`, `.First.lib`, `.packageName` and the rest of the stop list in R's
+`src/library/base/R/namespace.R`). Up to 0.5.2 the `exported` flag and the splits above took
+`export()` alone, so every function of a package that exports by pattern counted as not
+exported. A package with no `exportPattern()` reads as it did, and there a stop-listed name in
+`export()` still counts as exported.
+
+A name in `export()` is the name R reads: `export(foo)`, `export("foo")`, `export('foo')` and
+`` export(`foo`) `` are one export, and escapes in a string are decoded. Up to 0.5.2 a name in
+single quotes or backticks kept them, so it matched no function. An argument that is not one name,
+such as `new = old`, stays as it is written.
+
+A NAMESPACE that is not UTF-8 is read as Latin-1 when DESCRIPTION's `Encoding` says so, as R does.
+With any other `Encoding`, or none, the bytes that are not UTF-8 are replaced, which loses no name
+written in ASCII. Up to 0.5.2 such a package exported nothing.
+
+In a package whose NAMESPACE is not UTF-8, or has an `exportPattern()`, the DESCRIPTION, R, Rd and
+compiled files that are not UTF-8 are decoded the same way. An Rd file's own `\encoding{}` comes
+before DESCRIPTION's `Encoding`, as in R. In every other package such a file is still skipped: its
+lines and functions are not counted, `roxygen_doc_coverage` finds no name in its help page, and
+DESCRIPTION's fields are missing. The two kinds of package are those whose exports 0.5.2 did not know, and 0.5.3 changes
+only them and packages with quoted names in `export()`, so rows of any other package need no new
+run.
+
+What each figure counts:
+
+- `n_fns_r` is the function definitions the parser finds at the top level of the R code, one for
+  each R `function` record. A name defined twice counts twice. `n_fns_r_exported` and
+  `n_fns_r_not_exported` split that number by the record's `exported`.
+- `n_exports` counts names, as R does: those in `export()`, plus those a pattern adds from the
+  names the top level of the R code assigns, functions or not. A name defined twice counts once,
+  so `n_fns_r_exported` can be the larger of the two. Names made any other way, by `setGeneric()`,
+  `assign()` or `R/sysdata.rda`, are not counted.
+- `n_internal` counts names too: those of the functions that are not exported. In a package with an
+  `exportPattern()` they are the names of the `function` records, so a function defined twice counts
+  once here and twice in `n_fns_r_not_exported`. In any other package they are the names written as
+  `name <- function(` on one line.
+- `nse_surface_n` is the exported names whose function captures or evaluates an expression
+  (`substitute()`, `eval()`, `match.call()` and the like), and `nse_surface_frac` is that number
+  over `n_exports`. In a package with an `exportPattern()` it reads each function the parser finds.
+  In any other package it finds a function by the same one-line form as `n_internal`, and its body
+  by counting braces.
+
+Up to 0.5.2, for a pattern, `n_exports`, `n_internal` and the `nse_surface` figures took only the
+functions written on one line.
+
+A pattern is the string R reads, with its escapes decoded, and it is read by the grammar of R's
+extended regular expressions, which differ from Rust's (`*` alone matches everything, and a
+backslash in brackets is a backslash). It then matches the names it matches in R, but for a few
+rare forms listed below.
+
+A pattern cannot be read when R rejects it, when its argument is an expression and not a string
+or a name, when it holds a letter whose encoding is not known, when its groups nest more than 250
+deep, when it is too large once compiled, or when
+it uses a back reference, `\Q`, `\x`, `\b`, `\B`, `{,n}`, an approximate match, an option such
+as `(?i)`, or a repeat of something that holds an anchor, such as `^*` or `(^a)+`. The
+functions that only such a pattern could export then have a null `exported`, and the counts and
+splits above are null. Directives in either branch of an `if` count.
+
+The forms known to be read differently from R 4.6.2, none of them met in a real package so far:
+
+- ranges or classes that overlap in a negated bracket, such as `[^a-cb-z]`, where R also matches
+  some of the characters left out;
+- an alternation with an anchor before a branch that can be empty, such as `(^|$)`, where R tries
+  only the anchor;
+- a count inside a repeated group inside another, such as `((a{2}|.b)+c)+`, where R matches too
+  much;
+- some characters outside ASCII.
+
+`roxygen_doc_coverage`, `undocumented_params_rate`, `value_doc_rate`, `exported_fn_test_linkage`
+and `examples_coverage_fn` read the same names as `n_exports`, functions or not, so a package gives
+the same figures whether it lists its exports or matches them. They are null, and
+`examples_coverage_fn_basis` with them, when a pattern that can't be read leaves `n_exports`
+unknown. Up to 0.5.2 they took only the names in `export()`.
+
+An `export` record is a name in `export()`. A name only a pattern exports has none; for a function,
+its `function` record says `exported`.
 
 ### Compiled functions
 

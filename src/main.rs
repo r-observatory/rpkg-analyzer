@@ -15,6 +15,7 @@ mod build_id;
 mod cache;
 mod citation;
 mod cli;
+mod exports;
 mod memory;
 mod news;
 mod rd_pages;
@@ -22,6 +23,7 @@ mod rds;
 mod release_files;
 mod repo_practices;
 mod test_suite;
+mod tre;
 mod vignettes;
 
 #[global_allocator]
@@ -140,13 +142,73 @@ fn loc(content: &str) -> usize {
     lines.len()
 }
 
+/// Set in a package whose code, help and DESCRIPTION are decoded when they are not UTF-8, to the
+/// Encoding in DESCRIPTION. In any other package such a file is skipped. See `open_namespace`.
+static DECODED: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+
+/// A file's text. None when it is not UTF-8, unless this package's files are decoded.
 fn read(root: &Path, rel: &str) -> Option<String> {
-    std::fs::read_to_string(root.join(rel)).ok()
+    let bytes = std::fs::read(root.join(rel)).ok()?;
+    String::from_utf8(bytes).or_else(|e| in_this_package(rel, e.as_bytes()).ok_or(e)).ok()
 }
 
 /// A file's text with any invalid UTF-8 replaced, so a Latin-1 byte cannot hide it.
 fn read_lossy(root: &Path, rel: &str) -> Option<String> {
-    std::fs::read(root.join(rel)).ok().map(|b| String::from_utf8_lossy(&b).into_owned())
+    std::fs::read(root.join(rel)).ok().map(|bytes| text_or_lossy(rel, bytes))
+}
+
+/// The bytes of the file `rel` as `read_lossy` gives them.
+fn text_or_lossy(rel: &str, bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).unwrap_or_else(|e| {
+        in_this_package(rel, e.as_bytes()).unwrap_or_else(|| String::from_utf8_lossy(e.as_bytes()).into_owned())
+    })
+}
+
+/// The text of a file that is not UTF-8, in a package whose files are decoded. None for a file
+/// that is not DESCRIPTION, NAMESPACE, R code, help or compiled code: it may not be text.
+fn in_this_package(rel: &str, bytes: &[u8]) -> Option<String> {
+    let declared = DECODED.get()?.as_deref();
+    match file_ext(rel).to_ascii_lowercase().as_str() {
+        "rd" => Some(decoded(bytes, rd_encoding(bytes).as_deref().or(declared))),
+        "r" | "s" | "q" | "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hxx" | "f" | "f90" | "f95" | "f03" | "f08"
+        | "rs" => Some(decoded(bytes, declared)),
+        _ => matches!(rel, "DESCRIPTION" | "NAMESPACE").then(|| decoded(bytes, declared)),
+    }
+}
+
+/// Bytes that are not UTF-8 as text: Latin-1 when `encoding` says so, else with what is not UTF-8
+/// replaced, which loses no name written in ASCII.
+fn decoded(bytes: &[u8], encoding: Option<&str>) -> String {
+    citation::decode(bytes, encoding).unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned())
+}
+
+/// The encoding an Rd file names, on the first line that begins with \encoding{}, as parse_Rd() takes
+/// it (src/library/tools/R/parseRd.R in R 4.6.2).
+fn rd_encoding(bytes: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(bytes);
+    regex!(r"(?mR)^\s*\\encoding\{([^}\r\n]*)\}").captures(&text).map(|c| c[1].to_string())
+}
+
+/// Reads NAMESPACE, and decides how the package's other files are read. Call it before any of them.
+///
+/// NAMESPACE is decoded by the Encoding in DESCRIPTION, as parseNamespaceFile() does
+/// (src/library/base/R/namespace.R in R 4.6.2). R takes a comment it can't convert, so nothing here
+/// makes the file unreadable.
+fn open_namespace(root: &Path, files: &[String], parser: &mut Parser) -> Namespace {
+    let bytes = exists(files, "NAMESPACE").then(|| std::fs::read(root.join("NAMESPACE")).ok()).flatten();
+    let Some(bytes) = bytes else { return Namespace::default() };
+    let declared = read_lossy(root, "DESCRIPTION").and_then(|t| parse_dcf(&t).remove("Encoding"));
+    let is_utf8 = std::str::from_utf8(&bytes).is_ok();
+    let ns = parse_namespace(&decoded(&bytes, declared.as_deref().filter(|_| !is_utf8)), parser);
+    // Why not every package: these two kinds are the ones whose exports 0.5.3 is the first to know,
+    // so a help page or an R file left out would now give a false figure where 0.5.2 gave none. They
+    // are also the ones that are read again for 0.5.3. Any other package must give what 0.5.2 gave,
+    // or its stored figures would no longer be this version's. The general repair is to drop this
+    // condition, in a version for which every package is read again.
+    if !is_utf8 || !ns.patterns.is_empty() {
+        let _ = DECODED.set(declared);
+    }
+    ns
 }
 
 /// Median of a slice (average of the two middle values for an even count).
@@ -251,7 +313,8 @@ fn dep_names(value: &str) -> Vec<String> {
 #[derive(Default)]
 struct Namespace {
     exports: Vec<String>,
-    patterns: Vec<String>,
+    /// Each exportPattern() argument as the string R makes of it, None where that is not known.
+    patterns: Vec<Option<String>>,
     export_patterns: usize,
     s3_methods: usize,
     export_classes: usize,
@@ -275,22 +338,11 @@ fn parse_namespace(src: &str, parser: &mut Parser) -> Namespace {
             if let Some(func) = n.child(0) {
                 let name = func.utf8_text(bytes).unwrap_or("");
                 let args = n.child_by_field_name("arguments");
-                let arg_idents: Vec<String> = args
-                    .map(|a| {
-                        let mut c = a.walk();
-                        a.children(&mut c)
-                            .filter(|ch| ch.kind() == "argument")
-                            .filter_map(|ch| ch.utf8_text(bytes).ok())
-                            .map(|s| s.trim().trim_matches('"').to_string())
-                            .filter(|s| !s.is_empty())
-                            .collect()
-                    })
-                    .unwrap_or_default();
                 match name {
-                    "export" => ns.exports.extend(arg_idents),
+                    "export" => ns.exports.extend(args.map(|a| exports::export_names(a, src)).unwrap_or_default()),
                     "exportPattern" => {
                         ns.export_patterns += 1;
-                        ns.patterns.extend(arg_idents);
+                        ns.patterns.extend(args.map(|a| exports::argument_strings(a, src)).unwrap_or_default());
                     }
                     "S3method" => ns.s3_methods += 1,
                     "exportClasses" => ns.export_classes += 1,
@@ -740,68 +792,50 @@ fn extract_body(lines: &[&str], start_idx: usize) -> String {
     lines[start_idx - 1..end].join("\n")
 }
 
-fn metrics_functions(root: &Path, files: &[String], ns: &Namespace, has_ns: bool, package: &str) -> Functions {
+fn metrics_functions(
+    root: &Path,
+    files: &[String],
+    exported: Option<&[String]>,
+    fns: &[FnStat],
+    rule: &exports::ExportRule,
+    has_ns: bool,
+    package: &str,
+) -> Functions {
     let r_files = find_files(files, r"^R/.*\.[Rr]$");
-    let explicit: &[String] = &ns.exports;
-    let pattern_res: Vec<regex::Regex> =
-        ns.patterns.iter().filter_map(|p| regex::Regex::new(p).ok()).collect();
-    let is_exported =
-        |nm: &str| explicit.iter().any(|e| e == nm) || pattern_res.iter().any(|re| re.is_match(nm));
-
     let lookup = build_fn_lookup(root, &r_files);
-    let r_fn_names: Vec<&String> = lookup.iter().map(|(n, _, _)| n).collect();
 
-    let n_exports = if !has_ns {
-        None
-    } else if explicit.is_empty() && ns.patterns.is_empty() {
-        Some(0)
-    } else if !explicit.is_empty() {
-        let extra = if ns.patterns.is_empty() {
-            0
-        } else {
-            r_fn_names
-                .iter()
-                .filter(|nm| is_exported(nm) && !explicit.iter().any(|e| e == **nm))
-                .count() as i64
-        };
-        Some(explicit.len() as i64 + extra)
+    let n_exports = exported.map(|names| names.len() as i64).filter(|_| has_ns);
+    // Names, as n_exports counts them. With a pattern they are those of the function records, and
+    // without one those of the line scan, as before 0.5.3.
+    let n_internal = if rule.has_patterns() {
+        let names: std::collections::HashSet<_> = fns.iter().map(|f| (&f.name, f.exported)).collect();
+        exports::count(names.iter().map(|(_, exported)| exported.map(|e| !e)))
     } else {
-        Some(r_fn_names.iter().filter(|nm| is_exported(nm)).count() as i64)
+        exports::count(lookup.iter().map(|(nm, _, _)| rule.exports(nm).map(|e| !e)))
     };
 
-    let n_exp_in_r = r_fn_names.iter().filter(|nm| is_exported(nm)).count() as i64;
-    let n_internal = Some(r_fn_names.len() as i64 - n_exp_in_r);
-
-    let nse_re = regex!(r"\b(eval|substitute|quote|bquote|match\.call|sys\.call)\s*\(");
-    let (nse_surface_n, nse_surface_frac) = if !has_ns {
-        (None, None)
+    // Exported names, so that the share of n_exports is at most 1. The same two sources as n_internal.
+    let nse_count = if rule.has_patterns() {
+        let names: std::collections::HashSet<&str> =
+            fns.iter().filter(|f| f.nse && f.exported == Some(true)).map(|f| f.name.as_str()).collect();
+        names.len() as i64
     } else {
-        let mut names: Vec<String> = explicit.to_vec();
-        for (nm, _, _) in &lookup {
-            if is_exported(nm) && !names.contains(nm) {
-                names.push(nm.clone());
-            }
-        }
-        let mut seen = std::collections::HashSet::new();
-        names.retain(|n| seen.insert(n.clone()));
         let mut file_lines: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        let mut nse_count = 0i64;
-        for nm in &names {
+        let mut n = 0i64;
+        for nm in exported.unwrap_or_default() {
             let Some((_, file, line)) = lookup.iter().find(|(n, _, _)| n == nm) else { continue };
             let cached = file_lines.entry(file.clone()).or_insert_with(|| {
                 read(root, file).unwrap_or_default().lines().map(String::from).collect()
             });
             let refs: Vec<&str> = cached.iter().map(String::as_str).collect();
-            if nse_re.is_match(&extract_body(&refs, *line)) {
-                nse_count += 1;
+            if has_nse_call(&extract_body(&refs, *line)) {
+                n += 1;
             }
         }
-        let frac = match n_exports {
-            Some(ne) if ne > 0 => Some(nse_count as f64 / ne as f64),
-            _ => None,
-        };
-        (Some(nse_count), frac)
+        n
     };
+    let nse_surface_n = n_exports.map(|_| nse_count);
+    let nse_surface_frac = n_exports.filter(|ne| *ne > 0).map(|ne| nse_count as f64 / ne as f64);
 
     let all_content: String =
         r_files.iter().filter_map(|f| read(root, f)).collect::<Vec<_>>().join("\n");
@@ -2207,7 +2241,8 @@ fn metrics_extra(desc: &BTreeMap<String, String>, root: &Path, files: &[String],
 
 struct FnStat {
     name: String,
-    exported: bool,
+    /// None when a pattern that could not be read might export it.
+    exported: Option<bool>,
     file: String,
     line: usize,
     loc: usize,
@@ -2215,6 +2250,13 @@ struct FnStat {
     cyclocomp: i64,
     calls: Vec<String>,
     native_calls: Vec<String>,
+    /// Its source has a call that captures or evaluates an expression.
+    nse: bool,
+}
+
+/// `text` has a call that captures or evaluates an expression.
+fn has_nse_call(text: &str) -> bool {
+    regex!(r"\b(eval|substitute|quote|bquote|match\.call|sys\.call)\s*\(").is_match(text)
 }
 
 #[derive(Default)]
@@ -2902,10 +2944,45 @@ fn scan_src(root: &Path, files: &[String], cache: &mut cache::Cache) -> SrcScan 
     }
 }
 
-fn metrics_ast(root: &Path, files: &[String], exports: &[String], parser: &mut Parser) -> (Vec<FnStat>, Oo) {
+/// The names a top-level statement assigns to: every one of `a <- b <- 1`, and `a` of `1 -> a`.
+/// None for `x$a <- 1`, which changes x.
+fn assigned_names(statement: tree_sitter::Node, bytes: &[u8], names: &mut std::collections::BTreeSet<String>) {
+    if statement.kind() != "binary_operator" {
+        return;
+    }
+    let side = |field| statement.child_by_field_name(field);
+    let (target, value) = match side("operator").and_then(|o| o.utf8_text(bytes).ok()) {
+        Some("<-" | "<<-" | "=") => (side("lhs"), side("rhs")),
+        Some("->" | "->>") => (side("rhs"), side("lhs")),
+        _ => return,
+    };
+    if let Some(name) = target.filter(|t| defines_name(*t)).and_then(|t| t.utf8_text(bytes).ok()) {
+        names.insert(unquoted(name).to_string());
+    }
+    if let Some(value) = value {
+        assigned_names(value, bytes, names);
+    }
+}
+
+/// Whether assigning to `target` defines a name in the namespace.
+fn defines_name(target: tree_sitter::Node) -> bool {
+    matches!(target.kind(), "identifier" | "string")
+}
+
+fn unquoted(name: &str) -> &str {
+    name.trim_matches(['"', '\'', '`'])
+}
+
+/// Each top-level function, the names the package's code defines, and its object systems.
+fn metrics_ast(
+    root: &Path,
+    files: &[String],
+    rule: &exports::ExportRule,
+    parser: &mut Parser,
+) -> (Vec<FnStat>, std::collections::BTreeSet<String>, Oo) {
     let r_files = find_files(files, r"^R/.*\.[Rr]$");
-    let exported: std::collections::HashSet<&str> = exports.iter().map(String::as_str).collect();
     let mut fns = Vec::new();
+    let mut defined = std::collections::BTreeSet::new();
     let mut oo = Oo::default();
     for f in &r_files {
         let Some(content) = read(root, f) else { continue };
@@ -2942,16 +3019,13 @@ fn metrics_ast(root: &Path, files: &[String], exports: &[String], parser: &mut P
             if child.kind() != "binary_operator" {
                 continue;
             }
+            assigned_names(child, bytes, &mut defined);
             let Some(rhs) = child.child_by_field_name("rhs") else { continue };
             if rhs.kind() != "function_definition" {
                 continue;
             }
-            let name = child
-                .child_by_field_name("lhs")
-                .and_then(|l| l.utf8_text(bytes).ok())
-                .unwrap_or("")
-                .trim_matches(|c| c == '"' || c == '\'' || c == '`')
-                .to_string();
+            let lhs = child.child_by_field_name("lhs");
+            let name = unquoted(lhs.and_then(|l| l.utf8_text(bytes).ok()).unwrap_or("")).to_string();
             let n_params = rhs
                 .child_by_field_name("parameters")
                 .map(|p| {
@@ -2983,7 +3057,8 @@ fn metrics_ast(root: &Path, files: &[String], exports: &[String], parser: &mut P
                 }
             }
             fns.push(FnStat {
-                exported: exported.contains(name.as_str()),
+                // A pattern has no name to match in `x$f <- function()`.
+                exported: if lhs.is_some_and(defines_name) { rule.exports(&name) } else { Some(rule.names(&name)) },
                 name,
                 file: f.to_string(),
                 line: rhs.start_position().row + 1,
@@ -2992,10 +3067,11 @@ fn metrics_ast(root: &Path, files: &[String], exports: &[String], parser: &mut P
                 cyclocomp: cyclocomp(rhs, bytes),
                 calls,
                 native_calls,
+                nse: rhs.utf8_text(bytes).is_ok_and(has_nse_call),
             });
         }
     }
-    (fns, oo)
+    (fns, defined, oo)
 }
 
 // ---- per-subdir whitespace / comment metrics --------------------------------
@@ -3422,6 +3498,7 @@ fn print_parse_tree(f: &str, histogram: bool) {
 fn explain(dir: &str, kind: cli::InputKind) {
     let root = PathBuf::from(dir);
     let tree_files = list_files(&root);
+    open_namespace(&root, &tree_files, &mut r_parser());
     let desc = read(&root, "DESCRIPTION").map(|t| parse_dcf(&t)).unwrap_or_default();
     let package = desc.get("Package").map(|s| s.trim().to_string()).unwrap_or_default();
     let release = release_files::ReleaseList::for_input(&root, &tree_files, &package, kind);
@@ -3455,6 +3532,12 @@ fn main() {
     memory::on_a_deep_stack(run);
 }
 
+fn r_parser() -> Parser {
+    let mut parser = Parser::new();
+    parser.set_language(&tree_sitter_r::LANGUAGE.into()).expect("load tree-sitter-r");
+    parser
+}
+
 /// One run of the analyzer, from its arguments to its last record.
 fn run() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -3472,6 +3555,7 @@ fn run() {
         }
         // The dataset records only, read from the tree as given.
         cli::Mode::Datasets(f) => {
+            open_namespace(Path::new(&f), &list_files(Path::new(&f)), &mut r_parser());
             for rec in rds::scan_package(Path::new(&f), &BTreeSet::new()) {
                 println!("{rec}");
             }
@@ -3485,13 +3569,10 @@ fn run() {
     let t_run = std::time::Instant::now();
     let mut stats = RunStats::default();
 
-    let mut parser = Parser::new();
-    parser
-        .set_language(&tree_sitter_r::LANGUAGE.into())
-        .expect("load tree-sitter-r");
-
+    let mut parser = r_parser();
     let root = PathBuf::from(&dir);
     let tree_files = list_files(&root);
+    let ns = open_namespace(&root, &tree_files, &mut parser);
     let desc = read(&root, "DESCRIPTION").map(|t| parse_dcf(&t)).unwrap_or_default();
     let release = release_files::ReleaseList::for_input(
         &root,
@@ -3728,26 +3809,32 @@ fn run() {
     let version = get("Version");
 
     // --- NAMESPACE ---
-    let ns = exists(&files, "NAMESPACE")
-        .then(|| read(&root, "NAMESPACE"))
-        .flatten()
-        .map(|t| parse_namespace(&t, &mut parser))
-        .unwrap_or_default();
     let has_ns = exists(&files, "NAMESPACE");
+    let ns = if has_ns { ns } else { Namespace::default() };
     let t_r = std::time::Instant::now();
-    let funcs = metrics_functions(&root, &files, &ns, has_ns, &package);
+    let rule = exports::ExportRule::new(&ns.exports, &ns.patterns);
 
     // AST-derived per-function stats + OO kinds (new v2 metrics).
-    let (fn_stats, oo) = metrics_ast(&root, &files, &ns.exports, &mut parser);
+    let (fn_stats, defined, oo) = metrics_ast(&root, &files, &rule, &mut parser);
+    let exported = rule.exported(&ns.exports, &defined);
+    let funcs = metrics_functions(&root, &files, exported.as_deref(), &fn_stats, &rule, has_ns, &package);
+    // Without the whole list the help and test measures have no figure, which is what they give
+    // for an empty one; topic_counts tells the two apart.
+    let known_exports = exported.as_deref().unwrap_or_default();
     let nexpr = metrics_nexpr(&root, &files, &mut parser);
     stats.ms_r += ms_since(t_r);
     stats.files_r = find_files(&files, r"^R/.*\.[Rr]$").len() as u64;
     let fn_locs: Vec<i64> = fn_stats.iter().map(|f| f.loc as i64).collect();
     let fn_cyclos: Vec<i64> = fn_stats.iter().map(|f| f.cyclocomp).collect();
-    let exp_params: Vec<i64> =
-        fn_stats.iter().filter(|f| f.exported).map(|f| f.n_params).collect();
     let n_fns_r = fn_stats.len();
-    let n_fns_r_exported = fn_stats.iter().filter(|f| f.exported).count();
+    let n_fns_r_exported = exports::count(fn_stats.iter().map(|f| f.exported));
+    // One figure of every exported (or every internal) function. While one function could be
+    // either, neither group is known, so both stay empty and their means and medians NULL.
+    let of_fns = |exported: bool, value: fn(&FnStat) -> i64| -> Vec<i64> {
+        let known = n_fns_r_exported.is_some();
+        fn_stats.iter().filter(|f| known && f.exported == Some(exported)).map(value).collect()
+    };
+    let exp_params = of_fns(true, |f| f.n_params);
     let news_file = news::news_file(&files);
     let release_notes = news_file.and_then(|p| {
         let text = read_lossy(&root, p)?;
@@ -3779,8 +3866,8 @@ fn run() {
         .filter(|f| f.calls.iter().any(|c| dep_calls.contains(&c.as_str())))
         .count() as i64;
     // LOC per function split by exported vs internal.
-    let exp_locs: Vec<i64> = fn_stats.iter().filter(|f| f.exported).map(|f| f.loc as i64).collect();
-    let int_locs: Vec<i64> = fn_stats.iter().filter(|f| !f.exported).map(|f| f.loc as i64).collect();
+    let exp_locs = of_fns(true, |f| f.loc as i64);
+    let int_locs = of_fns(false, |f| f.loc as i64);
 
     // Documentation lines per help page (Rd file LOC).
     let rd_locs: Vec<i64> = rd_pages::rd_page_files(&files)
@@ -3819,15 +3906,15 @@ fn run() {
     let legal = metrics_legal(&desc, &root, &files);
     let port = metrics_portability(&desc, &root, &files);
     let t_tests = std::time::Instant::now();
-    let tests = metrics_tests(&desc, &root, &files, &ns.exports);
+    let tests = metrics_tests(&desc, &root, &files, known_exports);
     let suite = test_suite::test_suite(&root, &files, &dep_names(&get("Suggests")));
     stats.ms_tests += ms_since(t_tests);
     stats.files_tests = tf_test_files.len() as u64;
     let blocks = suite.blocks.as_ref();
-    let docs = metrics_docs(&desc, &root, &files, &ns.exports, news_file);
+    let docs = metrics_docs(&desc, &root, &files, known_exports, news_file);
     let rd = rd_pages::page_facts(&root, &files, &package);
     let exc = rd_pages::example_counts(&rd);
-    let topics = rd_pages::topic_counts(&rd, &ns.exports);
+    let topics = rd_pages::topic_counts(&rd, exported.as_deref());
     // With no example pages there is nothing to break down, so the buckets stay NULL.
     let bucket = |v: i64| (exc.pages > 0).then_some(v);
     let health = metrics_health(&desc, &root, &files);
@@ -4007,7 +4094,7 @@ fn run() {
         "triple_colon_pkgs": funcs.triple_colon_pkgs,
         "n_fns_r": n_fns_r,
         "n_fns_r_exported": n_fns_r_exported,
-        "n_fns_r_not_exported": n_fns_r - n_fns_r_exported,
+        "n_fns_r_not_exported": n_fns_r_exported.map(|n| n_fns_r as i64 - n),
         "loc_per_fn_mean": mean_i(&fn_locs),
         "loc_per_fn_median": median_i(&fn_locs),
         "npars_exported_mean": mean_i(&exp_params),
