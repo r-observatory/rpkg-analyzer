@@ -137,3 +137,24 @@ fn a_pattern_with_a_lost_letter_is_not_read() {
     let t = tree_bytes(&[("DESCRIPTION", DESC.as_bytes()), ("NAMESPACE", &namespace), ("R/a.R", R.as_bytes())]);
     assert_eq!(summary(&t, "release")["n_exports"], Value::Null);
 }
+
+#[test]
+fn a_dataset_s_source_is_decoded_with_its_help_page() {
+    let rd = latin1("\\name{d}\n\\alias{d}\n\\docType{data}\n\\title{D}\n\\encoding{latin1}\n\\source{Université}\n");
+    let source = |namespace: &str, args: &[&str]| {
+        let t = tree_bytes(&[
+            ("DESCRIPTION", DESC.as_bytes()), ("NAMESPACE", namespace.as_bytes()), ("data/d.csv", b"a,b\n1,2\n"), ("man/d.Rd", &rd),
+        ]);
+        let mut all = vec![args[0], t.path()];
+        all.extend(&args[1..]);
+        all.retain(|a| !a.is_empty());
+        let out = String::from_utf8(run(&all).stdout).expect("utf-8 output");
+        let recs: Vec<Value> = out.lines().map(|l| serde_json::from_str(l).expect("a record")).collect();
+        recs.iter().find(|r| r["rec"] == "dataset").expect("a dataset record")["dataset_doc_source"].clone()
+    };
+    for args in [&["", "--input-kind", "release"][..], &["--datasets"]] {
+        assert_eq!(source("exportPattern(\".\")\n", args), "Université", "{args:?}");
+        // As in 0.5.2.
+        assert_eq!(source("export(d)\n", args), "Universit\u{fffd}", "{args:?}");
+    }
+}

@@ -154,10 +154,14 @@ fn read(root: &Path, rel: &str) -> Option<String> {
 
 /// A file's text with any invalid UTF-8 replaced, so a Latin-1 byte cannot hide it.
 fn read_lossy(root: &Path, rel: &str) -> Option<String> {
-    let bytes = std::fs::read(root.join(rel)).ok()?;
-    Some(String::from_utf8(bytes).unwrap_or_else(|e| {
+    std::fs::read(root.join(rel)).ok().map(|bytes| text_or_lossy(rel, bytes))
+}
+
+/// The bytes of the file `rel` as `read_lossy` gives them.
+fn text_or_lossy(rel: &str, bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).unwrap_or_else(|e| {
         in_this_package(rel, e.as_bytes()).unwrap_or_else(|| String::from_utf8_lossy(e.as_bytes()).into_owned())
-    }))
+    })
 }
 
 /// The text of a file that is not UTF-8, in a package whose files are decoded. None for a file
@@ -3551,6 +3555,7 @@ fn run() {
         }
         // The dataset records only, read from the tree as given.
         cli::Mode::Datasets(f) => {
+            open_namespace(Path::new(&f), &list_files(Path::new(&f)), &mut r_parser());
             for rec in rds::scan_package(Path::new(&f), &BTreeSet::new()) {
                 println!("{rec}");
             }
