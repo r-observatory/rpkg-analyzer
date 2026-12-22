@@ -161,14 +161,14 @@ fn read_lossy(root: &Path, rel: &str) -> Option<String> {
 }
 
 /// The text of a file that is not UTF-8, in a package whose files are decoded. None for a file
-/// that is not DESCRIPTION, R code, help or compiled code: it may not be text.
+/// that is not DESCRIPTION, NAMESPACE, R code, help or compiled code: it may not be text.
 fn in_this_package(rel: &str, bytes: &[u8]) -> Option<String> {
     let declared = DECODED.get()?.as_deref();
     match file_ext(rel).to_ascii_lowercase().as_str() {
         "rd" => Some(decoded(bytes, rd_encoding(bytes).as_deref().or(declared))),
         "r" | "s" | "q" | "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hxx" | "f" | "f90" | "f95" | "f03" | "f08"
         | "rs" => Some(decoded(bytes, declared)),
-        _ => (rel == "DESCRIPTION").then(|| decoded(bytes, declared)),
+        _ => matches!(rel, "DESCRIPTION" | "NAMESPACE").then(|| decoded(bytes, declared)),
     }
 }
 

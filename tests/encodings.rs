@@ -42,8 +42,8 @@ fn comparable(t: &Tree) -> Vec<Value> {
 
 #[test]
 fn a_package_whose_namespace_is_not_utf_8_is_decoded_whole() {
-    let namespace = latin1("# é\nexport(\"café\", plain)\n");
-    let t = written(&namespace, latin1);
+    let namespace = "# é\nexport(\"café\", plain)\n";
+    let t = written(&latin1(namespace), latin1);
     let s = summary(&t, "release");
     assert_eq!((&s["package"], &s["version"], &s["license"]), (&json!("fixpkg"), &json!("1.0.0"), &json!("GPL-3")));
     assert_eq!((&s["n_exports"], &s["n_fns_r"], &s["n_fns_r_exported"]), (&json!(2), &json!(3), &json!(2)));
@@ -51,7 +51,7 @@ fn a_package_whose_namespace_is_not_utf_8_is_decoded_whole() {
     assert_eq!((&s["roxygen_doc_coverage"], &s["value_doc_rate"]), (&json!(1.0), &json!(0.5)));
     assert_eq!((&s["examples_coverage_fn"], &s["exported_fn_test_linkage"]), (&json!(0.5), &json!(1.0)));
     // It reads as it does once each file is saved again in UTF-8.
-    assert_eq!(comparable(&t), comparable(&written(&namespace, utf8)));
+    assert_eq!(comparable(&t), comparable(&written(namespace.as_bytes(), utf8)));
 }
 
 #[test]
@@ -105,7 +105,7 @@ fn an_rd_file_is_decoded_by_its_own_encoding_first() {
 }
 
 #[test]
-fn only_description_code_and_help_are_decoded() {
+fn only_text_that_r_reads_is_decoded() {
     let namespace: &[u8] = b"exportPattern(\"^c\")\n";
     let with = |files: &[(&str, &[u8])]| {
         let mut all: Vec<(&str, &[u8])> = vec![("DESCRIPTION", DESC.as_bytes()), ("NAMESPACE", namespace)];
