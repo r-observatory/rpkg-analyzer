@@ -278,8 +278,15 @@ such as `new = old`, stays as it is written.
 
 A NAMESPACE that is not UTF-8 is read as Latin-1 when DESCRIPTION's `Encoding` says so, as R does.
 With any other `Encoding`, or none, the bytes that are not UTF-8 are replaced, which loses no name
-written in ASCII. Up to 0.5.2 such a package exported nothing. R code, compiled code and
-DESCRIPTION itself are still skipped when they are not UTF-8.
+written in ASCII. Up to 0.5.2 such a package exported nothing.
+
+In a package whose NAMESPACE is not UTF-8, or has an `exportPattern()`, the DESCRIPTION, R, Rd and
+compiled files that are not UTF-8 are decoded the same way. An Rd file's own `\encoding{}` comes
+before DESCRIPTION's `Encoding`, as in R. In every other package such a file is still skipped: its
+lines and functions are not counted, `roxygen_doc_coverage` finds no name in its help page, and
+DESCRIPTION's fields are missing. The two kinds of package are those whose exports 0.5.2 did not know, and 0.5.3 changes
+only them and packages with quoted names in `export()`, so rows of any other package need no new
+run.
 
 What each figure counts:
 
@@ -309,7 +316,8 @@ backslash in brackets is a backslash). It then matches the names it matches in R
 rare forms listed below.
 
 A pattern cannot be read when R rejects it, when its argument is an expression and not a string
-or a name, when its groups nest more than 250 deep, when it is too large once compiled, or when
+or a name, when it holds a letter whose encoding is not known, when its groups nest more than 250
+deep, when it is too large once compiled, or when
 it uses a back reference, `\Q`, `\x`, `\b`, `\B`, `{,n}`, an approximate match, an option such
 as `(?i)`, or a repeat of something that holds an anchor, such as `^*` or `(^a)+`. The
 functions that only such a pattern could export then have a null `exported`, and the counts and
