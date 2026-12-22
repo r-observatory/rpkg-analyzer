@@ -282,7 +282,7 @@ What each figure counts:
   `assign()` or `R/sysdata.rda`, are not counted.
 - `n_internal` is the functions not exported. In a package with an `exportPattern()` it equals
   `n_fns_r_not_exported`. In any other package it counts the distinct names written as
-  `name <- function(` on one line, so it can be smaller.
+  `name <- function(` on one line, so the two can differ.
 - `nse_surface_n` is the exported names whose function captures or evaluates an expression
   (`substitute()`, `eval()`, `match.call()` and the like), and `nse_surface_frac` is that number
   over `n_exports`. In a package with an `exportPattern()` it reads each function the parser finds.
@@ -294,15 +294,25 @@ functions written on one line.
 
 A pattern is the string R reads, with its escapes decoded, and it is read by the grammar of R's
 extended regular expressions, which differ from Rust's (`*` alone matches everything, and a
-backslash in brackets is a backslash). It then matches the names it matches in R, with two rare
-exceptions: ranges or classes that overlap in a negated bracket, such as `[^a-cb-z]`, where R
-4.6.2 also matches some of the characters left out, and some characters outside ASCII. A
-pattern cannot be read when R rejects it, when its argument is an expression and not a string
+backslash in brackets is a backslash). It then matches the names it matches in R, but for a few
+rare forms listed below.
+
+A pattern cannot be read when R rejects it, when its argument is an expression and not a string
 or a name, when its groups nest more than 250 deep, when it is too large once compiled, or when
 it uses a back reference, `\Q`, `\x`, `\b`, `\B`, `{,n}`, an approximate match, an option such
 as `(?i)`, or a repeat of something that holds an anchor, such as `^*` or `(^a)+`. The
 functions that only such a pattern could export then have a null `exported`, and the counts and
 splits above are null. Directives in either branch of an `if` count.
+
+The forms known to be read differently from R 4.6.2, none of them met in a real package so far:
+
+- ranges or classes that overlap in a negated bracket, such as `[^a-cb-z]`, where R also matches
+  some of the characters left out;
+- an alternation with an anchor before a branch that can be empty, such as `(^|$)`, where R tries
+  only the anchor;
+- a count inside a repeated group inside another, such as `((a{2}|.b)+c)+`, where R matches too
+  much;
+- some characters outside ASCII.
 
 `roxygen_doc_coverage`, `undocumented_params_rate`, `value_doc_rate`, `exported_fn_test_linkage`,
 `examples_coverage_fn` and the `export` records take only the names in `export()`.
