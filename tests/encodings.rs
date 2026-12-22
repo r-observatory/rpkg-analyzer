@@ -2,7 +2,6 @@
 mod common;
 use common::*;
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
 
 const R: &str = "# é\ncafé <- function(x) {\n  x\n}\nplain <- function(x, y) x\n.own <- function() 1\n";
 const RD: &str = "\\name{café}\n\\alias{café}\n\\title{É}\n\\usage{café(x)}\n\\arguments{\\item{x}{É.}}\n\\value{É.}\n\
@@ -122,12 +121,18 @@ fn only_text_that_r_reads_is_decoded() {
 
 #[test]
 fn the_debug_output_reads_the_same_package() {
-    let page = |write| {
-        let out = run(&["--explain", written(b"exportPattern(\"^[^.]\")\n", write).path(), "--input-kind", "release"]);
-        assert!(out.status.success());
-        String::from_utf8(out.stdout).expect("utf-8 output").lines().map(str::to_string).collect::<BTreeSet<_>>()
+    // The overview page is known by the package's name, which is in a DESCRIPTION in Latin-1.
+    let desc = latin1(DESCRIPTION);
+    let overview = |namespace: &[u8]| {
+        let t = tree_bytes(&[
+            ("DESCRIPTION", &desc), ("NAMESPACE", namespace), ("man/a.Rd", b"\\name{fixpkg-package}\n\\alias{fixpkg-package}\n\\title{T}\n"),
+        ]);
+        let out = run(&["--explain", t.path(), "--input-kind", "release"]);
+        let recs: Vec<Value> = out.stdout.split(|b| *b == b'\n').filter_map(|l| serde_json::from_slice(l).ok()).collect();
+        recs.iter().find(|r| r["rec"] == "rd_page").expect("a page")["package_overview"].clone()
     };
-    assert_eq!(page(latin1), page(utf8));
+    assert_eq!(overview(b"exportPattern(\".\")\n"), true);
+    assert_eq!(overview(b"export(a)\n"), false);
 }
 
 #[test]
