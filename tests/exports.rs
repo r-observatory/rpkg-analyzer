@@ -150,6 +150,33 @@ fn n_exports_counts_every_name_a_pattern_exports() {
     assert_eq!(s["n_exports"], 2);
 }
 
+/// Functions a line scan for `name <- function(` misses, two names defined twice, and one
+/// function that is stored in an object.
+const MANY_SHAPES: &str = "one <-\n  function(x) x\n\"two<-\" <- function(x, value) x\n.three <-\n  function() 1\n\
+                           .four <- function() 1\n.four <- function() 2\nx <- list()\nx$five <- function() 3\n\
+                           six <- function() 1\nsix <- function() 2\n";
+
+#[test]
+fn with_a_pattern_the_function_counts_add_up_to_the_function_records() {
+    let recs = records(&package(r#"exportPattern("^[^\\.]")"#, MANY_SHAPES), "release");
+    let fns = |exported: bool| recs.iter().filter(|r| r["rec"] == "function" && r["exported"] == exported).count();
+    assert_eq!((fns(true), fns(false)), (4, 4));
+    let s = &recs[0];
+    assert_eq!(s["n_fns_r"], 8);
+    assert_eq!(s["n_fns_r_exported"], 4);
+    assert_eq!(s["n_fns_r_not_exported"], 4);
+    assert_eq!(s["n_internal"], 4);
+    // A name is one export however often it is defined: one, two<-, six and the list x.
+    assert_eq!(s["n_exports"], 4);
+}
+
+#[test]
+fn without_a_pattern_n_internal_still_counts_one_line_definitions() {
+    let s = summary(&package("export(one, six)\n", MANY_SHAPES), "release");
+    assert_eq!((&s["n_exports"], &s["n_internal"]), (&json!(2), &json!(1)));
+    assert_eq!((&s["n_fns_r_exported"], &s["n_fns_r_not_exported"]), (&json!(3), &json!(5)));
+}
+
 #[test]
 fn a_pattern_counts_toward_the_nse_surface() {
     let r = "quoted <- function(x) {\n  substitute(x)\n}\nplain <- function(x) {\n  x\n}\n.own <- function(x) {\n  quote(x)\n}\n";

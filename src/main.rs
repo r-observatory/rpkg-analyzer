@@ -748,6 +748,7 @@ fn metrics_functions(
     files: &[String],
     named: &[String],
     defined: &std::collections::BTreeSet<String>,
+    fns: &[FnStat],
     rule: &exports::ExportRule,
     has_ns: bool,
     package: &str,
@@ -762,7 +763,13 @@ fn metrics_functions(
         .map(|nm| (nm.as_str(), rule.exports(nm)))
         .collect();
     let n_exports = exports::count(exported.iter().map(|(_, e)| *e)).filter(|_| has_ns);
-    let n_internal = exports::count(lookup.iter().map(|(nm, _, _)| rule.exports(nm).map(|e| !e)));
+    // With a pattern these are the function records that are not exported. Without one they stay the
+    // distinct names of the line scan, as before 0.5.3.
+    let n_internal = if rule.has_patterns() {
+        exports::count(fns.iter().map(|f| f.exported.map(|e| !e)))
+    } else {
+        exports::count(lookup.iter().map(|(nm, _, _)| rule.exports(nm).map(|e| !e)))
+    };
 
     let nse_re = regex!(r"\b(eval|substitute|quote|bquote|match\.call|sys\.call)\s*\(");
     let (nse_surface_n, nse_surface_frac) = if n_exports.is_none() {
@@ -3757,7 +3764,7 @@ fn run() {
 
     // AST-derived per-function stats + OO kinds (new v2 metrics).
     let (fn_stats, defined, oo) = metrics_ast(&root, &files, &rule, &mut parser);
-    let funcs = metrics_functions(&root, &files, &ns.exports, &defined, &rule, has_ns, &package);
+    let funcs = metrics_functions(&root, &files, &ns.exports, &defined, &fn_stats, &rule, has_ns, &package);
     let nexpr = metrics_nexpr(&root, &files, &mut parser);
     stats.ms_r += ms_since(t_r);
     stats.files_r = find_files(&files, r"^R/.*\.[Rr]$").len() as u64;

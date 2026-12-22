@@ -271,14 +271,24 @@ A function is exported when `loadNamespace()` exports it: `export()` names it or
 exported. A package with no `exportPattern()` reads as it did, and there a stop-listed name in
 `export()` still counts as exported.
 
-`n_exports` is the names in `export()` plus the names a pattern adds from those the top level
-of the R code assigns, functions or not. `n_internal` is the functions not exported, among
-those written as `name <- function(` on one line. `nse_surface_n` is the exported functions
-that capture or evaluate an expression (`substitute()`, `eval()`, `match.call()` and the like),
-and `nse_surface_frac` is that number over `n_exports`. All four use the same rule. Up to 0.5.2
-a pattern added to `n_exports` only the functions written as `name <- function(` on one line.
-Names made any other way, by `setGeneric()`, `assign()` or `R/sysdata.rda`, are still not
-counted.
+What each figure counts:
+
+- `n_fns_r` is the function definitions the parser finds at the top level of the R code, one for
+  each R `function` record. A name defined twice counts twice. `n_fns_r_exported` and
+  `n_fns_r_not_exported` split that number by the record's `exported`.
+- `n_exports` counts names, as R does: those in `export()`, plus those a pattern adds from the
+  names the top level of the R code assigns, functions or not. A name defined twice counts once,
+  so `n_fns_r_exported` can be the larger of the two. Names made any other way, by `setGeneric()`,
+  `assign()` or `R/sysdata.rda`, are not counted.
+- `n_internal` is the functions not exported. In a package with an `exportPattern()` it equals
+  `n_fns_r_not_exported`. In any other package it counts the distinct names written as
+  `name <- function(` on one line, so it can be smaller.
+- `nse_surface_n` is the exported functions that capture or evaluate an expression
+  (`substitute()`, `eval()`, `match.call()` and the like), and `nse_surface_frac` is that number
+  over `n_exports`.
+
+Up to 0.5.2 `n_exports` and `n_internal` counted, for a pattern, only the functions written on one
+line.
 
 A pattern is the string R reads, with its escapes decoded, and it matches what it matches in R:
 R's extended regular expressions differ from Rust's (`*` alone matches everything, and a

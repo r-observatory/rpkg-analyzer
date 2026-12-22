@@ -46,6 +46,11 @@ impl<'a> ExportRule<'a> {
         }
     }
 
+    /// Whether the package has an exportPattern() with an argument.
+    pub fn has_patterns(&self) -> bool {
+        self.has_patterns
+    }
+
     /// Whether export() lists `name`.
     pub fn names(&self, name: &str) -> bool {
         self.named.contains(name)
