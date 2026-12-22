@@ -91,7 +91,7 @@ not be read. In that last case every release-content column is NULL and only the
 follows the summary. A few detail columns are NULL when their parent says there is nothing to
 describe: `news_file` and `release_notes_source` (parent `news_present`), the `citation_*`
 columns (parent `has_citation`), the `rd_example_pages_*` breakdowns (parent
-`rd_example_pages`), `examples_coverage_fn` and its basis (an empty denominator), `n_test_units`,
+`rd_example_pages`), `examples_coverage_fn` and its basis (an empty denominator, or exports that are not known), `n_test_units`,
 `test_unit`, `n_test_blocks`, `n_test_blocks_cran_skipped` and `tests_gated_not_cran` (parent
 `test_framework_primary`), and `vignette_eval_gated` (parent `has_vignettes`). `changelog_file`
 has no parent: NULL means the release has no ChangeLog, CHANGELOG or CHANGES file.
@@ -271,6 +271,16 @@ A function is exported when `loadNamespace()` exports it: `export()` names it or
 exported. A package with no `exportPattern()` reads as it did, and there a stop-listed name in
 `export()` still counts as exported.
 
+A name in `export()` is the name R reads: `export(foo)`, `export("foo")`, `export('foo')` and
+`` export(`foo`) `` are one export, and escapes in a string are decoded. Up to 0.5.2 a name in
+single quotes or backticks kept them, so it matched no function. An argument that is not one name,
+such as `new = old`, stays as it is written.
+
+A NAMESPACE that is not UTF-8 is read as Latin-1 when DESCRIPTION's `Encoding` says so, as R does.
+With any other `Encoding`, or none, the bytes that are not UTF-8 are replaced, which loses no name
+written in ASCII. Up to 0.5.2 such a package exported nothing. R code, compiled code and
+DESCRIPTION itself are still skipped when they are not UTF-8.
+
 What each figure counts:
 
 - `n_fns_r` is the function definitions the parser finds at the top level of the R code, one for
@@ -280,9 +290,10 @@ What each figure counts:
   names the top level of the R code assigns, functions or not. A name defined twice counts once,
   so `n_fns_r_exported` can be the larger of the two. Names made any other way, by `setGeneric()`,
   `assign()` or `R/sysdata.rda`, are not counted.
-- `n_internal` is the functions not exported. In a package with an `exportPattern()` it equals
-  `n_fns_r_not_exported`. In any other package it counts the distinct names written as
-  `name <- function(` on one line, so the two can differ.
+- `n_internal` counts names too: those of the functions that are not exported. In a package with an
+  `exportPattern()` they are the names of the `function` records, so a function defined twice counts
+  once here and twice in `n_fns_r_not_exported`. In any other package they are the names written as
+  `name <- function(` on one line.
 - `nse_surface_n` is the exported names whose function captures or evaluates an expression
   (`substitute()`, `eval()`, `match.call()` and the like), and `nse_surface_frac` is that number
   over `n_exports`. In a package with an `exportPattern()` it reads each function the parser finds.
@@ -314,8 +325,14 @@ The forms known to be read differently from R 4.6.2, none of them met in a real 
   much;
 - some characters outside ASCII.
 
-`roxygen_doc_coverage`, `undocumented_params_rate`, `value_doc_rate`, `exported_fn_test_linkage`,
-`examples_coverage_fn` and the `export` records take only the names in `export()`.
+`roxygen_doc_coverage`, `undocumented_params_rate`, `value_doc_rate`, `exported_fn_test_linkage`
+and `examples_coverage_fn` read the same names as `n_exports`, functions or not, so a package gives
+the same figures whether it lists its exports or matches them. They are null, and
+`examples_coverage_fn_basis` with them, when a pattern that can't be read leaves `n_exports`
+unknown. Up to 0.5.2 they took only the names in `export()`.
+
+An `export` record is a name in `export()`. A name only a pattern exports has none; for a function,
+its `function` record says `exported`.
 
 ### Compiled functions
 
