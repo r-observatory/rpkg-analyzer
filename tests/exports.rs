@@ -122,6 +122,10 @@ fn a_pattern_that_cannot_be_read_leaves_the_answer_unknown() {
         assert_eq!(s[k], Value::Null, "{k}");
     }
     assert_eq!(s["export_patterns"], 2);
+    // Neither is one R does not parse, nor an argument that is code.
+    for ns in [r#"exportPattern("^\.f")"#, r#"exportPattern(c("^f", "^q"))"#, r#"exportPattern("")"#] {
+        assert_eq!(flags(ns, &r)["foo"], Value::Null, "{ns}");
+    }
     // With every function settled by name, there is nothing the pattern could change.
     let s = summary(&package(ns, &defs(&["foo", "qux"])), "release");
     assert_eq!((&s["n_fns_r_exported"], &s["n_exports"]), (&json!(2), &json!(2)));
@@ -132,6 +136,18 @@ fn a_pattern_only_exports_names_the_package_defines() {
     // A function stored inside an object is not a name of the namespace.
     let r = "foo <- function() 1\nfoo$bar <- function() 2\n\"foo<-\" <- function(x, value) x\n";
     assert_eq!(exported("exportPattern(\"^f\")", r), ["foo", "foo<-"]);
+}
+
+#[test]
+fn n_exports_counts_every_name_a_pattern_exports() {
+    // However it is written, and whether or not it is a function, as export() entries count.
+    let r = "one <-\n  function(x) x\n\"two<-\" <- function(x, value) x\nthree <- four <- function() 1\n\
+             5 -> five\nsix <- c(1, 2)\nsix$a <- 3\nsix <- 4\n.seven <- 7\n";
+    let s = summary(&package(r#"exportPattern("^[^\\.]")"#, r), "release");
+    assert_eq!(s["n_exports"], 6);
+    // One named and one matched is one export, and a name in export() counts wherever it is defined.
+    let s = summary(&package("export(one, elsewhere)\nexportPattern(\"^one$\")\n", r), "release");
+    assert_eq!(s["n_exports"], 2);
 }
 
 #[test]
@@ -154,7 +170,7 @@ fn help_and_test_measures_and_export_records_still_take_named_exports_only() {
     let recs = records(&t, "release");
     assert!(recs.iter().all(|r| r["rec"] != "export"));
     let s = &recs[0];
-    for k in ["roxygen_doc_coverage", "undocumented_params_rate", "exported_fn_test_linkage"] {
+    for k in ["roxygen_doc_coverage", "undocumented_params_rate", "value_doc_rate", "exported_fn_test_linkage"] {
         assert_eq!(s[k], Value::Null, "{k}");
     }
     assert_eq!(s["examples_coverage_fn_basis"], "not_internal");

@@ -747,6 +747,7 @@ fn metrics_functions(
     root: &Path,
     files: &[String],
     named: &[String],
+    defined: &std::collections::BTreeSet<String>,
     rule: &exports::ExportRule,
     has_ns: bool,
     package: &str,
@@ -754,12 +755,11 @@ fn metrics_functions(
     let r_files = find_files(files, r"^R/.*\.[Rr]$");
     let lookup = build_fn_lookup(root, &r_files);
 
-    // What the package exports: each name in export(), and each function a pattern adds.
+    // What the package exports: each name in export(), and each name it defines that a pattern adds.
     let exported: Vec<(&str, Option<bool>)> = named
         .iter()
-        .map(String::as_str)
-        .chain(lookup.iter().map(|(nm, _, _)| nm.as_str()).filter(|nm| !rule.names(nm)))
-        .map(|nm| (nm, rule.exports(nm)))
+        .chain(defined.iter().filter(|nm| !rule.names(nm)))
+        .map(|nm| (nm.as_str(), rule.exports(nm)))
         .collect();
     let n_exports = exports::count(exported.iter().map(|(_, e)| *e)).filter(|_| has_ns);
     let n_internal = exports::count(lookup.iter().map(|(nm, _, _)| rule.exports(nm).map(|e| !e)));
@@ -2887,14 +2887,45 @@ fn scan_src(root: &Path, files: &[String], cache: &mut cache::Cache) -> SrcScan 
     }
 }
 
+/// The names a top-level statement assigns to: every one of `a <- b <- 1`, and `a` of `1 -> a`.
+/// None for `x$a <- 1`, which changes x.
+fn assigned_names(statement: tree_sitter::Node, bytes: &[u8], names: &mut std::collections::BTreeSet<String>) {
+    if statement.kind() != "binary_operator" {
+        return;
+    }
+    let side = |field| statement.child_by_field_name(field);
+    let (target, value) = match side("operator").and_then(|o| o.utf8_text(bytes).ok()) {
+        Some("<-" | "<<-" | "=") => (side("lhs"), side("rhs")),
+        Some("->" | "->>") => (side("rhs"), side("lhs")),
+        _ => return,
+    };
+    if let Some(name) = target.filter(|t| defines_name(*t)).and_then(|t| t.utf8_text(bytes).ok()) {
+        names.insert(unquoted(name).to_string());
+    }
+    if let Some(value) = value {
+        assigned_names(value, bytes, names);
+    }
+}
+
+/// Whether assigning to `target` defines a name in the namespace.
+fn defines_name(target: tree_sitter::Node) -> bool {
+    matches!(target.kind(), "identifier" | "string")
+}
+
+fn unquoted(name: &str) -> &str {
+    name.trim_matches(['"', '\'', '`'])
+}
+
+/// Each top-level function, the names the package's code defines, and its object systems.
 fn metrics_ast(
     root: &Path,
     files: &[String],
     rule: &exports::ExportRule,
     parser: &mut Parser,
-) -> (Vec<FnStat>, Oo) {
+) -> (Vec<FnStat>, std::collections::BTreeSet<String>, Oo) {
     let r_files = find_files(files, r"^R/.*\.[Rr]$");
     let mut fns = Vec::new();
+    let mut defined = std::collections::BTreeSet::new();
     let mut oo = Oo::default();
     for f in &r_files {
         let Some(content) = read(root, f) else { continue };
@@ -2931,16 +2962,13 @@ fn metrics_ast(
             if child.kind() != "binary_operator" {
                 continue;
             }
+            assigned_names(child, bytes, &mut defined);
             let Some(rhs) = child.child_by_field_name("rhs") else { continue };
             if rhs.kind() != "function_definition" {
                 continue;
             }
             let lhs = child.child_by_field_name("lhs");
-            let name = lhs
-                .and_then(|l| l.utf8_text(bytes).ok())
-                .unwrap_or("")
-                .trim_matches(|c| c == '"' || c == '\'' || c == '`')
-                .to_string();
+            let name = unquoted(lhs.and_then(|l| l.utf8_text(bytes).ok()).unwrap_or("")).to_string();
             let n_params = rhs
                 .child_by_field_name("parameters")
                 .map(|p| {
@@ -2971,10 +2999,9 @@ fn metrics_ast(
                     bst.push(ch);
                 }
             }
-            // `x$f <- function()` puts a function in x and defines no name a pattern could match.
-            let defines_name = lhs.is_some_and(|l| matches!(l.kind(), "identifier" | "string"));
             fns.push(FnStat {
-                exported: if defines_name { rule.exports(&name) } else { Some(rule.names(&name)) },
+                // A pattern has no name to match in `x$f <- function()`.
+                exported: if lhs.is_some_and(defines_name) { rule.exports(&name) } else { Some(rule.names(&name)) },
                 name,
                 file: f.to_string(),
                 line: rhs.start_position().row + 1,
@@ -2986,7 +3013,7 @@ fn metrics_ast(
             });
         }
     }
-    (fns, oo)
+    (fns, defined, oo)
 }
 
 // ---- per-subdir whitespace / comment metrics --------------------------------
@@ -3727,10 +3754,10 @@ fn run() {
     let has_ns = exists(&files, "NAMESPACE");
     let t_r = std::time::Instant::now();
     let rule = exports::ExportRule::new(&ns.exports, &ns.patterns);
-    let funcs = metrics_functions(&root, &files, &ns.exports, &rule, has_ns, &package);
 
     // AST-derived per-function stats + OO kinds (new v2 metrics).
-    let (fn_stats, oo) = metrics_ast(&root, &files, &rule, &mut parser);
+    let (fn_stats, defined, oo) = metrics_ast(&root, &files, &rule, &mut parser);
+    let funcs = metrics_functions(&root, &files, &ns.exports, &defined, &rule, has_ns, &package);
     let nexpr = metrics_nexpr(&root, &files, &mut parser);
     stats.ms_r += ms_since(t_r);
     stats.files_r = find_files(&files, r"^R/.*\.[Rr]$").len() as u64;

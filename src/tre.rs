@@ -242,6 +242,10 @@ mod tests {
             (r"[a\]", r"foo.bar foo_bar \ a-b"),
             (r"[a\]]", ""),
             ("[:alpha:]", "foo.bar foo_bar a-b"),
+            // As real packages have them: a class name that runs on, and brackets inside brackets.
+            ("^[[:alpha:plyr]]+", ""),
+            ("^f[[^b]]*", ""),
+            ("[_[^.]b", "foo.bar foo_bar"),
             ("a{1,2}", "foo.bar foo_bar a-b"),
             ("a*?", &all),
             ("a)", ""),
