@@ -62,23 +62,40 @@ pub fn count(answers: impl IntoIterator<Item = Option<bool>>) -> Option<i64> {
     answers.into_iter().try_fold(0, |n, a| Some(n + a? as i64))
 }
 
-/// The strings as.character() makes of a directive's arguments: what a string literal holds, or
-/// the name of a symbol. None for any other argument, and for one R stops at.
+/// The strings as.character() makes of a directive's arguments. None for an argument that is
+/// neither a string nor a name, and for one R stops at.
 pub fn argument_strings(arguments: Node, src: &str) -> Vec<Option<String>> {
     let mut c = arguments.walk();
     arguments
         .children(&mut c)
         .filter(|n| n.kind() == "argument")
-        .map(|arg| {
-            let value = arg.child_by_field_name("value")?;
-            match value.kind() {
-                "string" => string_value(value, src),
-                "identifier" => value.utf8_text(src.as_bytes()).ok().map(|s| s.trim_matches('`').to_string()),
-                _ => None,
-            }
-            .filter(|s| !s.is_empty())
-        })
+        .map(|arg| name_in(arg.child_by_field_name("value")?, src).filter(|s| !s.is_empty()))
         .collect()
+}
+
+/// The names export() lists, without the quotes or backticks around them. An argument that is
+/// not one name, such as `new = old`, is its source text.
+pub fn export_names(arguments: Node, src: &str) -> Vec<String> {
+    let mut c = arguments.walk();
+    arguments
+        .children(&mut c)
+        .filter(|n| n.kind() == "argument")
+        .filter_map(|arg| {
+            let value = arg.child_by_field_name("value").filter(|_| arg.child_by_field_name("name").is_none());
+            let text = arg.utf8_text(src.as_bytes()).ok()?.trim().trim_matches('"');
+            Some(value.and_then(|v| name_in(v, src)).unwrap_or_else(|| text.to_string()))
+        })
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// What a string literal holds, or the name of a symbol. None for anything else.
+fn name_in(value: Node, src: &str) -> Option<String> {
+    match value.kind() {
+        "string" => string_value(value, src),
+        "identifier" => value.utf8_text(src.as_bytes()).ok().map(|s| s.trim_matches('`').to_string()),
+        _ => None,
+    }
 }
 
 /// What a string literal holds, its escapes decoded. None when R would not read it.

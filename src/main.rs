@@ -278,19 +278,8 @@ fn parse_namespace(src: &str, parser: &mut Parser) -> Namespace {
             if let Some(func) = n.child(0) {
                 let name = func.utf8_text(bytes).unwrap_or("");
                 let args = n.child_by_field_name("arguments");
-                let arg_idents: Vec<String> = args
-                    .map(|a| {
-                        let mut c = a.walk();
-                        a.children(&mut c)
-                            .filter(|ch| ch.kind() == "argument")
-                            .filter_map(|ch| ch.utf8_text(bytes).ok())
-                            .map(|s| s.trim().trim_matches('"').to_string())
-                            .filter(|s| !s.is_empty())
-                            .collect()
-                    })
-                    .unwrap_or_default();
                 match name {
-                    "export" => ns.exports.extend(arg_idents),
+                    "export" => ns.exports.extend(args.map(|a| exports::export_names(a, src)).unwrap_or_default()),
                     "exportPattern" => {
                         ns.export_patterns += 1;
                         ns.patterns.extend(args.map(|a| exports::argument_strings(a, src)).unwrap_or_default());

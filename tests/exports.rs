@@ -217,3 +217,32 @@ fn help_and_test_measures_and_export_records_still_take_named_exports_only() {
     }
     assert_eq!(s["examples_coverage_fn_basis"], "not_internal");
 }
+
+fn export_records(t: &Tree) -> Vec<String> {
+    let recs = records(t, "release").into_iter().filter(|r| r["rec"] == "export");
+    recs.map(|r| r["symbol"].as_str().expect("a symbol").to_string()).collect()
+}
+
+// ---- names in quotes ----
+
+#[test]
+fn a_quoted_name_in_export_is_the_name_r_reads() {
+    // parseNamespaceFile() in R 4.6.2 reads: foo bar don't ab raw plain %op% c<-
+    let ns = "export('foo', \"bar\", 'don\\'t', \"a\\x62\", r\"(raw)\", plain)\nexport(`%op%`)\nexport('c<-', 'foo')\n";
+    let r = "foo <- function() 1\nbar <- function() 1\nab <- function() 1\nraw <- function() 1\nplain <- function() 1\n\
+             `%op%` <- function(x, y) 1\n\"c<-\" <- function(x, value) x\nown <- function() 1\n";
+    let t = package(ns, r);
+    assert_eq!(export_records(&t), ["%op%", "ab", "bar", "c<-", "don't", "foo", "plain", "raw"]);
+    assert_eq!(exported(ns, r), ["%op%", "ab", "bar", "c<-", "foo", "plain", "raw"]);
+    let s = summary(&t, "release");
+    assert_eq!((&s["n_exports"], &s["n_internal"]), (&json!(8), &json!(1)));
+    // A quoted name a pattern matches too is one export.
+    let s = summary(&package("export('foo')\nexportPattern(\"^foo\")\n", r), "release");
+    assert_eq!(s["n_exports"], 1);
+}
+
+#[test]
+fn an_argument_of_export_that_is_not_quoted_is_read_as_before() {
+    let ns = "export(new = old, c(j, k), foo.bar,\n  \"b\"\n)\n";
+    assert_eq!(export_records(&package(ns, "")), ["b", "c(j, k)", "foo.bar", "new = old"]);
+}
