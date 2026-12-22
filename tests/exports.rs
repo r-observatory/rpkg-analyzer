@@ -186,6 +186,21 @@ fn a_pattern_counts_toward_the_nse_surface() {
 }
 
 #[test]
+fn with_a_pattern_the_nse_surface_reads_the_functions_themselves() {
+    // On its own line, quoted, defined twice, and one that only stands before a call to quote().
+    let r = "late <-\n  function(x) {\n  substitute(x)\n}\n\"set<-\" <- function(x, value) eval(value)\n\
+             twice <- function(x) quote(x)\ntwice <- function(x) bquote(x)\n\
+             plain <- function(x) x\n.own <- function(x) {\n  quote(x)\n}\n";
+    let s = summary(&package(r#"exportPattern("^[^\\.]")"#, r), "release");
+    assert_eq!(s["n_exports"], 4);
+    assert_eq!(s["nse_surface_n"], 3);
+    assert_eq!(s["nse_surface_frac"], 0.75);
+    // Without a pattern the figures stay as they were: twice, and plain with the lines after it.
+    let s = summary(&package("export(late, \"set<-\", twice, plain)\n", r), "release");
+    assert_eq!((&s["nse_surface_n"], &s["nse_surface_frac"]), (&json!(2), &json!(0.5)));
+}
+
+#[test]
 fn help_and_test_measures_and_export_records_still_take_named_exports_only() {
     let t = tree(&[
         ("DESCRIPTION", DESC),

@@ -771,28 +771,28 @@ fn metrics_functions(
         exports::count(lookup.iter().map(|(nm, _, _)| rule.exports(nm).map(|e| !e)))
     };
 
-    let nse_re = regex!(r"\b(eval|substitute|quote|bquote|match\.call|sys\.call)\s*\(");
-    let (nse_surface_n, nse_surface_frac) = if n_exports.is_none() {
-        (None, None)
+    // Exported names, so that the share of n_exports is at most 1. The same two sources as n_internal.
+    let nse_count = if rule.has_patterns() {
+        let names: std::collections::HashSet<&str> =
+            fns.iter().filter(|f| f.nse && f.exported == Some(true)).map(|f| f.name.as_str()).collect();
+        names.len() as i64
     } else {
         let mut file_lines: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        let mut nse_count = 0i64;
+        let mut n = 0i64;
         for (nm, _) in exported.iter().filter(|(_, e)| *e == Some(true)) {
             let Some((_, file, line)) = lookup.iter().find(|(n, _, _)| n == nm) else { continue };
             let cached = file_lines.entry(file.clone()).or_insert_with(|| {
                 read(root, file).unwrap_or_default().lines().map(String::from).collect()
             });
             let refs: Vec<&str> = cached.iter().map(String::as_str).collect();
-            if nse_re.is_match(&extract_body(&refs, *line)) {
-                nse_count += 1;
+            if has_nse_call(&extract_body(&refs, *line)) {
+                n += 1;
             }
         }
-        let frac = match n_exports {
-            Some(ne) if ne > 0 => Some(nse_count as f64 / ne as f64),
-            _ => None,
-        };
-        (Some(nse_count), frac)
+        n
     };
+    let nse_surface_n = n_exports.map(|_| nse_count);
+    let nse_surface_frac = n_exports.filter(|ne| *ne > 0).map(|ne| nse_count as f64 / ne as f64);
 
     let all_content: String =
         r_files.iter().filter_map(|f| read(root, f)).collect::<Vec<_>>().join("\n");
@@ -2207,6 +2207,13 @@ struct FnStat {
     cyclocomp: i64,
     calls: Vec<String>,
     native_calls: Vec<String>,
+    /// Its source has a call that captures or evaluates an expression.
+    nse: bool,
+}
+
+/// `text` has a call that captures or evaluates an expression.
+fn has_nse_call(text: &str) -> bool {
+    regex!(r"\b(eval|substitute|quote|bquote|match\.call|sys\.call)\s*\(").is_match(text)
 }
 
 #[derive(Default)]
@@ -3017,6 +3024,7 @@ fn metrics_ast(
                 cyclocomp: cyclocomp(rhs, bytes),
                 calls,
                 native_calls,
+                nse: rhs.utf8_text(bytes).is_ok_and(has_nse_call),
             });
         }
     }

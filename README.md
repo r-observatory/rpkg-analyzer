@@ -283,12 +283,14 @@ What each figure counts:
 - `n_internal` is the functions not exported. In a package with an `exportPattern()` it equals
   `n_fns_r_not_exported`. In any other package it counts the distinct names written as
   `name <- function(` on one line, so it can be smaller.
-- `nse_surface_n` is the exported functions that capture or evaluate an expression
+- `nse_surface_n` is the exported names whose function captures or evaluates an expression
   (`substitute()`, `eval()`, `match.call()` and the like), and `nse_surface_frac` is that number
-  over `n_exports`.
+  over `n_exports`. In a package with an `exportPattern()` it reads each function the parser finds.
+  In any other package it finds a function by the same one-line form as `n_internal`, and its body
+  by counting braces.
 
-Up to 0.5.2 `n_exports` and `n_internal` counted, for a pattern, only the functions written on one
-line.
+Up to 0.5.2, for a pattern, `n_exports`, `n_internal` and the `nse_surface` figures took only the
+functions written on one line.
 
 A pattern is the string R reads, with its escapes decoded, and it matches what it matches in R:
 R's extended regular expressions differ from Rust's (`*` alone matches everything, and a
