@@ -15,6 +15,7 @@ mod build_id;
 mod cache;
 mod citation;
 mod cli;
+mod exports;
 mod memory;
 mod news;
 mod rd_pages;
@@ -22,6 +23,7 @@ mod rds;
 mod release_files;
 mod repo_practices;
 mod test_suite;
+mod tre;
 mod vignettes;
 
 #[global_allocator]
@@ -251,7 +253,8 @@ fn dep_names(value: &str) -> Vec<String> {
 #[derive(Default)]
 struct Namespace {
     exports: Vec<String>,
-    patterns: Vec<String>,
+    /// Each exportPattern() argument as the string R makes of it, None where that is not known.
+    patterns: Vec<Option<String>>,
     export_patterns: usize,
     s3_methods: usize,
     export_classes: usize,
@@ -290,7 +293,7 @@ fn parse_namespace(src: &str, parser: &mut Parser) -> Namespace {
                     "export" => ns.exports.extend(arg_idents),
                     "exportPattern" => {
                         ns.export_patterns += 1;
-                        ns.patterns.extend(arg_idents);
+                        ns.patterns.extend(args.map(|a| exports::argument_strings(a, src)).unwrap_or_default());
                     }
                     "S3method" => ns.s3_methods += 1,
                     "exportClasses" => ns.export_classes += 1,
@@ -740,53 +743,34 @@ fn extract_body(lines: &[&str], start_idx: usize) -> String {
     lines[start_idx - 1..end].join("\n")
 }
 
-fn metrics_functions(root: &Path, files: &[String], ns: &Namespace, has_ns: bool, package: &str) -> Functions {
+fn metrics_functions(
+    root: &Path,
+    files: &[String],
+    named: &[String],
+    rule: &exports::ExportRule,
+    has_ns: bool,
+    package: &str,
+) -> Functions {
     let r_files = find_files(files, r"^R/.*\.[Rr]$");
-    let explicit: &[String] = &ns.exports;
-    let pattern_res: Vec<regex::Regex> =
-        ns.patterns.iter().filter_map(|p| regex::Regex::new(p).ok()).collect();
-    let is_exported =
-        |nm: &str| explicit.iter().any(|e| e == nm) || pattern_res.iter().any(|re| re.is_match(nm));
-
     let lookup = build_fn_lookup(root, &r_files);
-    let r_fn_names: Vec<&String> = lookup.iter().map(|(n, _, _)| n).collect();
 
-    let n_exports = if !has_ns {
-        None
-    } else if explicit.is_empty() && ns.patterns.is_empty() {
-        Some(0)
-    } else if !explicit.is_empty() {
-        let extra = if ns.patterns.is_empty() {
-            0
-        } else {
-            r_fn_names
-                .iter()
-                .filter(|nm| is_exported(nm) && !explicit.iter().any(|e| e == **nm))
-                .count() as i64
-        };
-        Some(explicit.len() as i64 + extra)
-    } else {
-        Some(r_fn_names.iter().filter(|nm| is_exported(nm)).count() as i64)
-    };
-
-    let n_exp_in_r = r_fn_names.iter().filter(|nm| is_exported(nm)).count() as i64;
-    let n_internal = Some(r_fn_names.len() as i64 - n_exp_in_r);
+    // What the package exports: each name in export(), and each function a pattern adds.
+    let exported: Vec<(&str, Option<bool>)> = named
+        .iter()
+        .map(String::as_str)
+        .chain(lookup.iter().map(|(nm, _, _)| nm.as_str()).filter(|nm| !rule.names(nm)))
+        .map(|nm| (nm, rule.exports(nm)))
+        .collect();
+    let n_exports = exports::count(exported.iter().map(|(_, e)| *e)).filter(|_| has_ns);
+    let n_internal = exports::count(lookup.iter().map(|(nm, _, _)| rule.exports(nm).map(|e| !e)));
 
     let nse_re = regex!(r"\b(eval|substitute|quote|bquote|match\.call|sys\.call)\s*\(");
-    let (nse_surface_n, nse_surface_frac) = if !has_ns {
+    let (nse_surface_n, nse_surface_frac) = if n_exports.is_none() {
         (None, None)
     } else {
-        let mut names: Vec<String> = explicit.to_vec();
-        for (nm, _, _) in &lookup {
-            if is_exported(nm) && !names.contains(nm) {
-                names.push(nm.clone());
-            }
-        }
-        let mut seen = std::collections::HashSet::new();
-        names.retain(|n| seen.insert(n.clone()));
         let mut file_lines: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut nse_count = 0i64;
-        for nm in &names {
+        for (nm, _) in exported.iter().filter(|(_, e)| *e == Some(true)) {
             let Some((_, file, line)) = lookup.iter().find(|(n, _, _)| n == nm) else { continue };
             let cached = file_lines.entry(file.clone()).or_insert_with(|| {
                 read(root, file).unwrap_or_default().lines().map(String::from).collect()
@@ -2207,7 +2191,8 @@ fn metrics_extra(desc: &BTreeMap<String, String>, root: &Path, files: &[String],
 
 struct FnStat {
     name: String,
-    exported: bool,
+    /// None when a pattern that could not be read might export it.
+    exported: Option<bool>,
     file: String,
     line: usize,
     loc: usize,
@@ -2902,9 +2887,13 @@ fn scan_src(root: &Path, files: &[String], cache: &mut cache::Cache) -> SrcScan 
     }
 }
 
-fn metrics_ast(root: &Path, files: &[String], exports: &[String], parser: &mut Parser) -> (Vec<FnStat>, Oo) {
+fn metrics_ast(
+    root: &Path,
+    files: &[String],
+    rule: &exports::ExportRule,
+    parser: &mut Parser,
+) -> (Vec<FnStat>, Oo) {
     let r_files = find_files(files, r"^R/.*\.[Rr]$");
-    let exported: std::collections::HashSet<&str> = exports.iter().map(String::as_str).collect();
     let mut fns = Vec::new();
     let mut oo = Oo::default();
     for f in &r_files {
@@ -2946,8 +2935,8 @@ fn metrics_ast(root: &Path, files: &[String], exports: &[String], parser: &mut P
             if rhs.kind() != "function_definition" {
                 continue;
             }
-            let name = child
-                .child_by_field_name("lhs")
+            let lhs = child.child_by_field_name("lhs");
+            let name = lhs
                 .and_then(|l| l.utf8_text(bytes).ok())
                 .unwrap_or("")
                 .trim_matches(|c| c == '"' || c == '\'' || c == '`')
@@ -2982,8 +2971,10 @@ fn metrics_ast(root: &Path, files: &[String], exports: &[String], parser: &mut P
                     bst.push(ch);
                 }
             }
+            // `x$f <- function()` puts a function in x and defines no name a pattern could match.
+            let defines_name = lhs.is_some_and(|l| matches!(l.kind(), "identifier" | "string"));
             fns.push(FnStat {
-                exported: exported.contains(name.as_str()),
+                exported: if defines_name { rule.exports(&name) } else { Some(rule.names(&name)) },
                 name,
                 file: f.to_string(),
                 line: rhs.start_position().row + 1,
@@ -3735,19 +3726,25 @@ fn run() {
         .unwrap_or_default();
     let has_ns = exists(&files, "NAMESPACE");
     let t_r = std::time::Instant::now();
-    let funcs = metrics_functions(&root, &files, &ns, has_ns, &package);
+    let rule = exports::ExportRule::new(&ns.exports, &ns.patterns);
+    let funcs = metrics_functions(&root, &files, &ns.exports, &rule, has_ns, &package);
 
     // AST-derived per-function stats + OO kinds (new v2 metrics).
-    let (fn_stats, oo) = metrics_ast(&root, &files, &ns.exports, &mut parser);
+    let (fn_stats, oo) = metrics_ast(&root, &files, &rule, &mut parser);
     let nexpr = metrics_nexpr(&root, &files, &mut parser);
     stats.ms_r += ms_since(t_r);
     stats.files_r = find_files(&files, r"^R/.*\.[Rr]$").len() as u64;
     let fn_locs: Vec<i64> = fn_stats.iter().map(|f| f.loc as i64).collect();
     let fn_cyclos: Vec<i64> = fn_stats.iter().map(|f| f.cyclocomp).collect();
-    let exp_params: Vec<i64> =
-        fn_stats.iter().filter(|f| f.exported).map(|f| f.n_params).collect();
     let n_fns_r = fn_stats.len();
-    let n_fns_r_exported = fn_stats.iter().filter(|f| f.exported).count();
+    let n_fns_r_exported = exports::count(fn_stats.iter().map(|f| f.exported));
+    // One figure of every exported (or every internal) function. While one function could be
+    // either, neither group is known, so both stay empty and their means and medians NULL.
+    let of_fns = |exported: bool, value: fn(&FnStat) -> i64| -> Vec<i64> {
+        let known = n_fns_r_exported.is_some();
+        fn_stats.iter().filter(|f| known && f.exported == Some(exported)).map(value).collect()
+    };
+    let exp_params = of_fns(true, |f| f.n_params);
     let news_file = news::news_file(&files);
     let release_notes = news_file.and_then(|p| {
         let text = read_lossy(&root, p)?;
@@ -3779,8 +3776,8 @@ fn run() {
         .filter(|f| f.calls.iter().any(|c| dep_calls.contains(&c.as_str())))
         .count() as i64;
     // LOC per function split by exported vs internal.
-    let exp_locs: Vec<i64> = fn_stats.iter().filter(|f| f.exported).map(|f| f.loc as i64).collect();
-    let int_locs: Vec<i64> = fn_stats.iter().filter(|f| !f.exported).map(|f| f.loc as i64).collect();
+    let exp_locs = of_fns(true, |f| f.loc as i64);
+    let int_locs = of_fns(false, |f| f.loc as i64);
 
     // Documentation lines per help page (Rd file LOC).
     let rd_locs: Vec<i64> = rd_pages::rd_page_files(&files)
@@ -4007,7 +4004,7 @@ fn run() {
         "triple_colon_pkgs": funcs.triple_colon_pkgs,
         "n_fns_r": n_fns_r,
         "n_fns_r_exported": n_fns_r_exported,
-        "n_fns_r_not_exported": n_fns_r - n_fns_r_exported,
+        "n_fns_r_not_exported": n_fns_r_exported.map(|n| n_fns_r as i64 - n),
         "loc_per_fn_mean": mean_i(&fn_locs),
         "loc_per_fn_median": median_i(&fn_locs),
         "npars_exported_mean": mean_i(&exp_params),

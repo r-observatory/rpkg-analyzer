@@ -1,0 +1,161 @@
+// Which functions a NAMESPACE exports, as loadNamespace() decides it: the names in
+// export(), and the names the package defines that an exportPattern() matches.
+mod common;
+use common::*;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+const HELLO: &str = "hello <- function(x, y) {\n  x + y\n}\n";
+const HIDDEN: &str = ".hidden <- function(x) x\n";
+
+fn package(namespace: &str, r: &str) -> Tree {
+    tree(&[("DESCRIPTION", DESC), ("NAMESPACE", namespace), ("R/a.R", r)])
+}
+
+/// The `exported` value of each R function record, by name.
+fn flags(namespace: &str, r: &str) -> BTreeMap<String, Value> {
+    records(&package(namespace, r), "release")
+        .into_iter()
+        .filter(|r| r["rec"] == "function")
+        .map(|r| (r["name"].as_str().expect("a name").to_string(), r["exported"].clone()))
+        .collect()
+}
+
+/// The names flagged exported, in name order.
+fn exported(namespace: &str, r: &str) -> Vec<String> {
+    flags(namespace, r).into_iter().filter(|(_, v)| *v == true).map(|(k, _)| k).collect()
+}
+
+fn defs(names: &[&str]) -> String {
+    names.iter().map(|n| format!("{n} <- function(x) x\n")).collect()
+}
+
+#[test]
+fn a_function_a_pattern_matches_is_exported_everywhere_it_is_counted() {
+    let s = summary(&package("exportPattern(\"^[[:alpha:]]+\")\n", &format!("{HELLO}{HIDDEN}")), "release");
+    assert_eq!(s["n_exports"], 1);
+    assert_eq!(s["n_internal"], 1);
+    assert_eq!(s["n_fns_r_exported"], 1);
+    assert_eq!(s["n_fns_r_not_exported"], 1);
+    assert_eq!(s["loc_per_fn_exported_mean"], 3.0);
+    assert_eq!(s["loc_per_fn_internal_mean"], 1.0);
+    assert_eq!(s["npars_exported_mean"], 2.0);
+    let f = flags("exportPattern(\"^[[:alpha:]]+\")\n", &format!("{HELLO}{HIDDEN}"));
+    assert_eq!(f["hello"], true);
+    assert_eq!(f[".hidden"], false);
+}
+
+#[test]
+fn a_pattern_is_the_string_r_reads_from_the_file() {
+    let r = defs(&["foo", ".foo", "w", "a.b", "axb"]);
+    // Two backslashes in the file are one in the regular expression.
+    assert_eq!(exported(r#"exportPattern("^\\.")"#, &r), [".foo"]);
+    assert_eq!(exported(r#"exportPattern("^a\\.b$")"#, &r), ["a.b"]);
+    assert_eq!(exported(r#"exportPattern("^[^\\.]")"#, &r), ["a.b", "axb", "foo", "w"]);
+    assert_eq!(exported(r#"exportPattern('^\146oo')"#, &r), ["foo"]);
+    assert_eq!(exported(r#"exportPattern("^\x66oo")"#, &r), ["foo"]);
+    assert_eq!(exported(r#"exportPattern("^\u{66}oo")"#, &r), ["foo"]);
+    // A raw string keeps its backslash, whatever its delimiters.
+    assert_eq!(exported(r#"exportPattern(r"(^a\.b)")"#, &r), ["a.b"]);
+    assert_eq!(exported(r#"exportPattern(R'--[^a\.b]--')"#, &r), ["a.b"]);
+    // as.character() of a symbol is its name.
+    assert_eq!(exported("exportPattern(foo)", &r), [".foo", "foo"]);
+}
+
+#[test]
+fn every_pattern_of_every_call_counts() {
+    let r = defs(&["foo", "bar", "baz", "qux"]);
+    assert_eq!(exported(r#"exportPattern("^f", "^q")"#, &r), ["foo", "qux"]);
+    assert_eq!(exported("exportPattern(\"^f\")\nexportPattern(pattern = \"z$\")\nexport(bar)\n", &r), ["bar", "baz", "foo"]);
+}
+
+#[test]
+fn a_pattern_matches_what_it_matches_in_r() {
+    let r = defs(&["foo", ".foo", "w", "f1"]);
+    // Rust's regex crate rejects a leading star; in R it repeats nothing and matches every name.
+    assert_eq!(exported(r#"exportPattern("*")"#, &r), [".foo", "f1", "foo", "w"]);
+    assert_eq!(exported(r#"exportPattern("*oo")"#, &r), [".foo", "foo"]);
+    // A backslash in brackets is itself in R, so this is a backslash or a w.
+    assert_eq!(exported(r#"exportPattern("[\\w]")"#, &r), ["w"]);
+}
+
+#[test]
+fn the_names_r_never_exports_are_not_exported_by_a_pattern() {
+    let hooks = [
+        ".onLoad", ".onAttach", ".First.lib", ".packageName", ".conflicts.OK", ".noGenerics", ".onUnload", ".Last.lib", "f",
+    ];
+    // R's stop list leaves out .onUnload and .Last.lib.
+    assert_eq!(exported("exportPattern(\".\")", &defs(&hooks)), [".Last.lib", ".onUnload", "f"]);
+    let s = summary(&package("exportPattern(\".\")", &defs(&hooks)), "release");
+    assert_eq!((&s["n_exports"], &s["n_internal"]), (&json!(3), &json!(6)));
+    // The list covers export() too.
+    let both = "export(.onAttach)\nexportPattern(\"^f\")\n";
+    assert_eq!(exported(both, &defs(&hooks)), ["f"]);
+    assert_eq!(summary(&package(both, &defs(&hooks)), "release")["n_exports"], 1);
+}
+
+#[test]
+fn a_package_without_a_pattern_reads_as_it_did() {
+    let ns = "export(foo, .onAttach, dataset)\n";
+    let r = defs(&["foo", ".onAttach", "bar"]);
+    assert_eq!(exported(ns, &r), [".onAttach", "foo"]);
+    let s = summary(&package(ns, &r), "release");
+    assert_eq!((&s["n_exports"], &s["n_internal"]), (&json!(3), &json!(1)));
+}
+
+#[test]
+fn a_pattern_that_cannot_be_read_leaves_the_answer_unknown() {
+    // R rejects this pattern, so what it would export is not known.
+    let ns = "export(foo)\nexportPattern(\"^(?!\\\\.)\")\nexportPattern(\"^q\")\n";
+    let r = defs(&["foo", "qux", "bar", ".onLoad"]);
+    let f = flags(ns, &r);
+    assert_eq!((&f["foo"], &f["qux"]), (&json!(true), &json!(true)));
+    assert_eq!(f["bar"], Value::Null);
+    assert_eq!(f[".onLoad"], false);
+    let s = summary(&package(ns, &r), "release");
+    for k in [
+        "n_exports", "n_internal", "nse_surface_n", "nse_surface_frac", "n_fns_r_exported", "n_fns_r_not_exported",
+        "loc_per_fn_exported_mean", "loc_per_fn_exported_median", "loc_per_fn_internal_mean", "loc_per_fn_internal_median",
+        "npars_exported_mean", "npars_exported_median",
+    ] {
+        assert!(s.get(k).is_some(), "{k} is still reported");
+        assert_eq!(s[k], Value::Null, "{k}");
+    }
+    assert_eq!(s["export_patterns"], 2);
+    // With every function settled by name, there is nothing the pattern could change.
+    let s = summary(&package(ns, &defs(&["foo", "qux"])), "release");
+    assert_eq!((&s["n_fns_r_exported"], &s["n_exports"]), (&json!(2), &json!(2)));
+}
+
+#[test]
+fn a_pattern_only_exports_names_the_package_defines() {
+    // A function stored inside an object is not a name of the namespace.
+    let r = "foo <- function() 1\nfoo$bar <- function() 2\n\"foo<-\" <- function(x, value) x\n";
+    assert_eq!(exported("exportPattern(\"^f\")", r), ["foo", "foo<-"]);
+}
+
+#[test]
+fn a_pattern_counts_toward_the_nse_surface() {
+    let r = "quoted <- function(x) {\n  substitute(x)\n}\nplain <- function(x) {\n  x\n}\n.own <- function(x) {\n  quote(x)\n}\n";
+    let s = summary(&package(r#"exportPattern("^[^\\.]")"#, r), "release");
+    assert_eq!(s["nse_surface_n"], 1);
+    assert_eq!(s["nse_surface_frac"], 0.5);
+}
+
+#[test]
+fn help_and_test_measures_and_export_records_still_take_named_exports_only() {
+    let t = tree(&[
+        ("DESCRIPTION", DESC),
+        ("NAMESPACE", "exportPattern(\"^[[:alpha:]]\")\n"),
+        ("R/a.R", "hello <- function(x) x\n"),
+        ("man/hello.Rd", "\\name{hello}\n\\alias{hello}\n\\title{Hi}\n\\usage{hello(x)}\n\\examples{hello(1)}\n"),
+        ("tests/a.R", "hello(1)\n"),
+    ]);
+    let recs = records(&t, "release");
+    assert!(recs.iter().all(|r| r["rec"] != "export"));
+    let s = &recs[0];
+    for k in ["roxygen_doc_coverage", "undocumented_params_rate", "exported_fn_test_linkage"] {
+        assert_eq!(s[k], Value::Null, "{k}");
+    }
+    assert_eq!(s["examples_coverage_fn_basis"], "not_internal");
+}
