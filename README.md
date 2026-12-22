@@ -45,7 +45,7 @@ One `summary` record per run, followed by intermediate records:
 | `summary` | package version | all scalar/aggregate metrics below |
 | `dependency` | declared dependency | `package` |
 | `export` | exported symbol | `symbol` |
-| `function` | R or compiled function | `lang` (`r`/`c`/`cpp`/`rust`/`fortran`), `name`, `file`, `line`, `loc`; R nodes also `exported`, `n_params`, `cyclocomp` |
+| `function` | R or compiled function | `lang` (`r`/`c`/`cpp`/`rust`/`fortran`), `name`, `file`, `line`, `loc`; R nodes also `exported` (null when [not known](#r-functions)), `n_params`, `cyclocomp` |
 | `call_edge` | one call-graph edge | `graph` (`r`/`native`/`c`/`rust`/`fortran`), `from`, `to` |
 | `dcf` | package version | every DESCRIPTION field verbatim (the catch-all) |
 | `release_notes` | package version, only when its NEWS has a section for it | `package_version`, `news_file`, `release_notes_source` (`news_md`, `news_rd`, `news_plain`), `release_notes` (at most 16,384 bytes, cut at a character boundary), `release_notes_truncated` |
@@ -262,6 +262,34 @@ names), `datasets` (object names from `data/datalist` or file stems),
 and its `_exported_` and `_internal_` splits; `npars_exported_mean/median`;
 `cyclocomp_mean/median/max` (cyclomatic complexity); `doclines_per_fn_mean/median`
 (Rd help-page length).
+
+A function is exported when `loadNamespace()` exports it: `export()` names it or an
+`exportPattern()` matches it, and it is not one of the names R never exports (`.onLoad`,
+`.onAttach`, `.First.lib`, `.packageName` and the rest of the stop list in R's
+`src/library/base/R/namespace.R`). Up to 0.5.2 the `exported` flag and the splits above took
+`export()` alone, so every function of a package that exports by pattern counted as not
+exported. A package with no `exportPattern()` reads as it did, and there a stop-listed name in
+`export()` still counts as exported.
+
+`n_exports` is the names in `export()` plus the names a pattern adds from those the top level
+of the R code assigns, functions or not. `n_internal` is the functions not exported, among
+those written as `name <- function(` on one line. `nse_surface_n` is the exported functions
+that capture or evaluate an expression (`substitute()`, `eval()`, `match.call()` and the like),
+and `nse_surface_frac` is that number over `n_exports`. All four use the same rule. Up to 0.5.2
+a pattern added to `n_exports` only the functions written as `name <- function(` on one line.
+Names made any other way, by `setGeneric()`, `assign()` or `R/sysdata.rda`, are still not
+counted.
+
+A pattern is the string R reads, with its escapes decoded, and it matches what it matches in R:
+R's extended regular expressions differ from Rust's (`*` alone matches everything, and a
+backslash in brackets is a backslash). A pattern cannot be read when R rejects it, when its
+argument is an expression and not a string or a name, or when it uses a back reference, `\Q`,
+`\x`, `{,n}`, an approximate match or an option such as `(?i)`. The functions that only such a
+pattern could export then have a null `exported`, and the counts and splits above are null.
+Directives in either branch of an `if` count.
+
+`roxygen_doc_coverage`, `undocumented_params_rate`, `value_doc_rate`, `exported_fn_test_linkage`,
+`examples_coverage_fn` and the `export` records take only the names in `export()`.
 
 ### Compiled functions
 
