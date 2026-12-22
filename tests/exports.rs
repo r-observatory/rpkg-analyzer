@@ -246,3 +246,41 @@ fn an_argument_of_export_that_is_not_quoted_is_read_as_before() {
     let ns = "export(new = old, c(j, k), foo.bar,\n  \"b\"\n)\n";
     assert_eq!(export_records(&package(ns, "")), ["b", "c(j, k)", "foo.bar", "new = old"]);
 }
+
+// ---- encodings ----
+
+fn encoded(encoding: &str, namespace: &[u8]) -> Tree {
+    let desc = format!("{DESC}{encoding}");
+    tree_bytes(&[("DESCRIPTION", desc.as_bytes()), ("NAMESPACE", namespace), ("R/a.R", b"foo <- function() 1\nown <- function() 2\n")])
+}
+
+#[test]
+fn a_namespace_that_is_not_utf_8_is_read() {
+    // R takes a comment it can't convert, whatever DESCRIPTION declares.
+    let comment = b"# Andr\xe9 wrote this\nexport(foo)\nimportFrom(stats, sd)\n";
+    for encoding in ["", "Encoding: latin1\n", "Encoding: UTF-8\n", "Encoding: latin2\n", "Encoding: nonsense\n"] {
+        let t = encoded(encoding, comment);
+        let s = summary(&t, "release");
+        assert_eq!((&s["n_exports"], &s["n_internal"], &s["import_from"]), (&json!(1), &json!(1), &json!(1)), "{encoding}");
+        assert_eq!(export_records(&t), ["foo"], "{encoding}");
+    }
+    let t = encoded("", b"# Andr\xe9\nexportPattern(\"^f\")\n");
+    let s = summary(&t, "release");
+    assert_eq!((&s["export_patterns"], &s["n_exports"], &s["n_fns_r_exported"]), (&json!(1), &json!(1), &json!(1)));
+}
+
+#[test]
+fn a_declared_latin_1_namespace_gives_its_names_in_full() {
+    let name = b"export(\"caf\xe9\", foo)\n";
+    for encoding in ["Encoding: latin1\n", "Encoding: ISO-8859-1\n"] {
+        assert_eq!(export_records(&encoded(encoding, name)), ["café", "foo"], "{encoding}");
+    }
+    // Without the declaration the letter is lost and the rest is not.
+    assert_eq!(export_records(&encoded("", name)), ["caf\u{fffd}", "foo"]);
+    // A file that is UTF-8 is read as UTF-8, whatever DESCRIPTION declares.
+    assert_eq!(export_records(&encoded("Encoding: latin1\n", "export(\"café\", foo)\n".as_bytes())), ["café", "foo"]);
+    // The declaration is found in a DESCRIPTION that is not UTF-8 either.
+    let desc = b"Package: fixpkg\nVersion: 1.0.0\nEncoding: latin1\nAuthor: Andr\xe9\n";
+    let t = tree_bytes(&[("DESCRIPTION", desc), ("NAMESPACE", name)]);
+    assert_eq!(export_records(&t), ["café", "foo"]);
+}

@@ -151,6 +151,20 @@ fn read_lossy(root: &Path, rel: &str) -> Option<String> {
     std::fs::read(root.join(rel)).ok().map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 
+/// NAMESPACE as text. A file that is not UTF-8 is read by the Encoding in DESCRIPTION when that
+/// is Latin-1, as parseNamespaceFile() does (src/library/base/R/namespace.R in R 4.6.2). With any
+/// other Encoding, or none, the bytes that are not UTF-8 are replaced: R takes them in a comment,
+/// and no name written in ASCII is lost.
+fn read_namespace(root: &Path) -> Option<String> {
+    let bytes = std::fs::read(root.join("NAMESPACE")).ok()?;
+    Some(String::from_utf8(bytes).unwrap_or_else(|e| {
+        let bytes = e.into_bytes();
+        let desc = read_lossy(root, "DESCRIPTION").map(|t| parse_dcf(&t)).unwrap_or_default();
+        citation::decode(&bytes, desc.get("Encoding").map(String::as_str))
+            .unwrap_or_else(|| String::from_utf8_lossy(&bytes).into_owned())
+    }))
+}
+
 /// Median of a slice (average of the two middle values for an even count).
 fn median_u64(v: &[u64]) -> Option<f64> {
     if v.is_empty() {
@@ -3751,7 +3765,7 @@ fn run() {
 
     // --- NAMESPACE ---
     let ns = exists(&files, "NAMESPACE")
-        .then(|| read(&root, "NAMESPACE"))
+        .then(|| read_namespace(&root))
         .flatten()
         .map(|t| parse_namespace(&t, &mut parser))
         .unwrap_or_default();
