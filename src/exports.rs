@@ -1,7 +1,7 @@
 // What a NAMESPACE exports, decided as loadNamespace() decides it in R 4.6.2
 // (src/library/base/R/namespace.R).
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use tree_sitter::Node;
 
 /// Names loadNamespace() takes out of the exports however they got there: its `stoplist`.
@@ -44,6 +44,18 @@ impl<'a> ExportRule<'a> {
         } else {
             Some(false)
         }
+    }
+
+    /// What the package exports: each name in export(), and each name it defines that a pattern
+    /// adds. None when that is not known of one of them.
+    pub fn exported(&self, named: &[String], defined: &BTreeSet<String>) -> Option<Vec<String>> {
+        let mut out = Vec::new();
+        for name in named.iter().chain(defined.iter().filter(|n| !self.names(n))) {
+            if self.exports(name)? {
+                out.push(name.clone());
+            }
+        }
+        Some(out)
     }
 
     /// Whether the package has an exportPattern() with an argument.

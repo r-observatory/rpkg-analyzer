@@ -749,8 +749,7 @@ fn extract_body(lines: &[&str], start_idx: usize) -> String {
 fn metrics_functions(
     root: &Path,
     files: &[String],
-    named: &[String],
-    defined: &std::collections::BTreeSet<String>,
+    exported: Option<&[String]>,
     fns: &[FnStat],
     rule: &exports::ExportRule,
     has_ns: bool,
@@ -759,13 +758,7 @@ fn metrics_functions(
     let r_files = find_files(files, r"^R/.*\.[Rr]$");
     let lookup = build_fn_lookup(root, &r_files);
 
-    // What the package exports: each name in export(), and each name it defines that a pattern adds.
-    let exported: Vec<(&str, Option<bool>)> = named
-        .iter()
-        .chain(defined.iter().filter(|nm| !rule.names(nm)))
-        .map(|nm| (nm.as_str(), rule.exports(nm)))
-        .collect();
-    let n_exports = exports::count(exported.iter().map(|(_, e)| *e)).filter(|_| has_ns);
+    let n_exports = exported.map(|names| names.len() as i64).filter(|_| has_ns);
     // With a pattern these are the function records that are not exported. Without one they stay the
     // distinct names of the line scan, as before 0.5.3.
     let n_internal = if rule.has_patterns() {
@@ -782,7 +775,7 @@ fn metrics_functions(
     } else {
         let mut file_lines: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut n = 0i64;
-        for (nm, _) in exported.iter().filter(|(_, e)| *e == Some(true)) {
+        for nm in exported.unwrap_or_default() {
             let Some((_, file, line)) = lookup.iter().find(|(n, _, _)| n == nm) else { continue };
             let cached = file_lines.entry(file.clone()).or_insert_with(|| {
                 read(root, file).unwrap_or_default().lines().map(String::from).collect()
@@ -3775,7 +3768,11 @@ fn run() {
 
     // AST-derived per-function stats + OO kinds (new v2 metrics).
     let (fn_stats, defined, oo) = metrics_ast(&root, &files, &rule, &mut parser);
-    let funcs = metrics_functions(&root, &files, &ns.exports, &defined, &fn_stats, &rule, has_ns, &package);
+    let exported = rule.exported(&ns.exports, &defined);
+    let funcs = metrics_functions(&root, &files, exported.as_deref(), &fn_stats, &rule, has_ns, &package);
+    // Without the whole list the help and test measures have no figure, which is what they give
+    // for an empty one; topic_counts tells the two apart.
+    let known_exports = exported.as_deref().unwrap_or_default();
     let nexpr = metrics_nexpr(&root, &files, &mut parser);
     stats.ms_r += ms_since(t_r);
     stats.files_r = find_files(&files, r"^R/.*\.[Rr]$").len() as u64;
@@ -3861,15 +3858,15 @@ fn run() {
     let legal = metrics_legal(&desc, &root, &files);
     let port = metrics_portability(&desc, &root, &files);
     let t_tests = std::time::Instant::now();
-    let tests = metrics_tests(&desc, &root, &files, &ns.exports);
+    let tests = metrics_tests(&desc, &root, &files, known_exports);
     let suite = test_suite::test_suite(&root, &files, &dep_names(&get("Suggests")));
     stats.ms_tests += ms_since(t_tests);
     stats.files_tests = tf_test_files.len() as u64;
     let blocks = suite.blocks.as_ref();
-    let docs = metrics_docs(&desc, &root, &files, &ns.exports, news_file);
+    let docs = metrics_docs(&desc, &root, &files, known_exports, news_file);
     let rd = rd_pages::page_facts(&root, &files, &package);
     let exc = rd_pages::example_counts(&rd);
-    let topics = rd_pages::topic_counts(&rd, &ns.exports);
+    let topics = rd_pages::topic_counts(&rd, exported.as_deref());
     // With no example pages there is nothing to break down, so the buckets stay NULL.
     let bucket = |v: i64| (exc.pages > 0).then_some(v);
     let health = metrics_health(&desc, &root, &files);

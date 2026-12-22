@@ -200,22 +200,62 @@ fn with_a_pattern_the_nse_surface_reads_the_functions_themselves() {
     assert_eq!((&s["nse_surface_n"], &s["nse_surface_frac"]), (&json!(2), &json!(0.5)));
 }
 
-#[test]
-fn help_and_test_measures_and_export_records_still_take_named_exports_only() {
-    let t = tree(&[
+const MAN: &str = "\\name{hello}\n\\alias{hello}\n\\title{Hi}\n\\usage{hello(x, y)}\n\\arguments{\\item{x}{A number.}}\n\
+                   \\value{A number.}\n\\examples{hello(1)}\n";
+
+/// One documented and tested function, one undocumented, one hidden, and an object.
+fn documented(namespace: &str) -> Tree {
+    tree(&[
         ("DESCRIPTION", DESC),
-        ("NAMESPACE", "exportPattern(\"^[[:alpha:]]\")\n"),
-        ("R/a.R", "hello <- function(x) x\n"),
-        ("man/hello.Rd", "\\name{hello}\n\\alias{hello}\n\\title{Hi}\n\\usage{hello(x)}\n\\examples{hello(1)}\n"),
-        ("tests/a.R", "hello(1)\n"),
-    ]);
-    let recs = records(&t, "release");
-    assert!(recs.iter().all(|r| r["rec"] != "export"));
-    let s = &recs[0];
-    for k in ["roxygen_doc_coverage", "undocumented_params_rate", "value_doc_rate", "exported_fn_test_linkage"] {
-        assert_eq!(s[k], Value::Null, "{k}");
+        ("NAMESPACE", namespace),
+        ("R/a.R", "hello <- function(x, y) x\nbye <- function(x) x\n.own <- function(x) x\nlimits <- c(0, 1)\n.onLoad <- function(...) 1\n"),
+        ("man/hello.Rd", MAN),
+        ("man/own.Rd", "\\name{own}\n\\alias{.own}\n\\title{Own}\n\\usage{.own(x)}\n"),
+        ("tests/a.R", "hello(1)\n.own(1)\n"),
+    ])
+}
+
+const MEASURES: [&str; 6] = [
+    "roxygen_doc_coverage", "undocumented_params_rate", "value_doc_rate", "exported_fn_test_linkage",
+    "examples_coverage_fn", "examples_coverage_fn_basis",
+];
+
+fn measures(s: &Value) -> Vec<Value> {
+    MEASURES.iter().map(|k| s.get(*k).unwrap_or_else(|| panic!("{k} is reported")).clone()).collect()
+}
+
+#[test]
+fn the_help_and_test_measures_take_everything_the_package_exports() {
+    // hello, bye and limits are exported: one of three has a page and a test.
+    let by_pattern = summary(&documented("exportPattern(\"^[[:alpha:]]\")\n"), "release");
+    let third = 1.0 / 3.0;
+    assert_eq!(measures(&by_pattern), [json!(third), json!(0.5), json!(1.0), json!(third), json!(1.0), json!("exports")]);
+    // However the names get there, and with a hook the package can't export in the list.
+    for ns in [
+        "export(hello, bye, limits)\n",
+        "export('hello', \"bye\")\nexport(`limits`)\n",
+        "export(hello, .onLoad)\nexportPattern(\"^bye\", \"^l\")\n",
+    ] {
+        assert_eq!(measures(&summary(&documented(ns), "release")), measures(&by_pattern), "{ns}");
     }
-    assert_eq!(s["examples_coverage_fn_basis"], "not_internal");
+    // A pattern that matches nothing exports nothing, which is known.
+    let none = summary(&documented("exportPattern(\"^z\")\n"), "release");
+    assert_eq!(measures(&none), [Value::Null, Value::Null, Value::Null, Value::Null, json!(0.5), json!("not_internal")]);
+}
+
+#[test]
+fn the_help_and_test_measures_are_unknown_when_the_exports_are() {
+    let s = summary(&documented("export(hello)\nexportPattern(\"^(?!h)\")\n"), "release");
+    assert_eq!(measures(&s), vec![Value::Null; 6]);
+    // Nothing is left for the pattern to decide when every name is in export() or on R's list.
+    let all = "export(hello, bye, .own, limits)\nexportPattern(\"^(?!h)\")\n";
+    assert_eq!(summary(&documented(all), "release")["roxygen_doc_coverage"], 0.5);
+}
+
+#[test]
+fn a_pattern_adds_no_export_record() {
+    let ns = "export(hello)\nexportPattern(\"^b\")\n";
+    assert_eq!(export_records(&documented(ns)), ["hello"]);
 }
 
 fn export_records(t: &Tree) -> Vec<String> {

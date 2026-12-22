@@ -246,9 +246,10 @@ pub struct TopicCounts {
 
 /// Page counts, and the share of pages aliasing an export that have examples; with no plain
 /// export, the share of pages that are not internal and not data, package, class or methods.
-pub fn topic_counts(pages: &[PageFacts], exports: &[String]) -> TopicCounts {
+/// No share when the exports are not known.
+pub fn topic_counts(pages: &[PageFacts], exports: Option<&[String]>) -> TopicCounts {
     let n = |f: &dyn Fn(&PageFacts) -> bool| pages.iter().filter(|p| f(p)).count() as i64;
-    let plain: Vec<&String> = exports.iter().filter(|e| !e.starts_with("pattern:")).collect();
+    let plain: Vec<&String> = exports.unwrap_or_default().iter().filter(|e| !e.starts_with("pattern:")).collect();
     let (denominator, basis): (Vec<&PageFacts>, &'static str) = if !plain.is_empty() {
         (pages.iter().filter(|p| p.names.iter().any(|nm| plain.contains(&nm))).collect(), "exports")
     } else {
@@ -261,7 +262,7 @@ pub fn topic_counts(pages: &[PageFacts], exports: &[String]) -> TopicCounts {
             "not_internal",
         )
     };
-    let coverage = (!denominator.is_empty())
+    let coverage = (exports.is_some() && !denominator.is_empty())
         .then(|| denominator.iter().filter(|p| p.examples.is_some()).count() as f64 / denominator.len() as f64);
     TopicCounts {
         pages: pages.len() as i64,
