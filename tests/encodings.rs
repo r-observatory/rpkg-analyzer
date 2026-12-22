@@ -1,0 +1,131 @@
+// Which files that are not UTF-8 are decoded, in which packages, and by which encoding.
+mod common;
+use common::*;
+use serde_json::{json, Value};
+use std::collections::BTreeSet;
+
+const R: &str = "# é\ncafé <- function(x) {\n  x\n}\nplain <- function(x, y) x\n.own <- function() 1\n";
+const RD: &str = "\\name{café}\n\\alias{café}\n\\title{É}\n\\usage{café(x)}\n\\arguments{\\item{x}{É.}}\n\\value{É.}\n\
+                  \\examples{café(1)}\n";
+const PLAIN_RD: &str = "\\name{plain}\n\\alias{plain}\n\\title{É}\n\\usage{plain(x, y)}\n";
+const C: &str = "/* é */\nint twice(int x) {\n  return 2 * x;\n}\n";
+const DESCRIPTION: &str = "Package: fixpkg\nVersion: 1.0.0\nLicense: GPL-3\nEncoding: latin1\nAuthor: André\n";
+
+/// Each letter as its one Latin-1 byte.
+fn latin1(text: &str) -> Vec<u8> {
+    text.chars().map(|c| u8::try_from(u32::from(c)).expect("a Latin-1 letter")).collect()
+}
+
+fn utf8(text: &str) -> Vec<u8> {
+    text.as_bytes().to_vec()
+}
+
+/// The package with every file but NAMESPACE written by `write`.
+fn written(namespace: &[u8], write: fn(&str) -> Vec<u8>) -> Tree {
+    let (desc, r, cafe, plain, c, test) =
+        (write(DESCRIPTION), write(R), write(RD), write(PLAIN_RD), write(C), write("# é\nplain(1, 2)\ncafé(1)\n"));
+    tree_bytes(&[
+        ("DESCRIPTION", &desc), ("NAMESPACE", namespace), ("R/a.R", &r), ("man/cafe.Rd", &cafe),
+        ("man/plain.Rd", &plain), ("src/a.c", &c), ("tests/a.R", &test),
+    ])
+}
+
+/// Every record, without the figures that are sizes of files on disk or times.
+fn comparable(t: &Tree) -> Vec<Value> {
+    let mut all = records(t, "release");
+    for r in &mut all {
+        let r = r.as_object_mut().expect("an object");
+        r.retain(|k, _| !k.contains("size") && !k.contains("bytes") && !k.starts_with("ms_"));
+    }
+    all
+}
+
+#[test]
+fn a_package_whose_namespace_is_not_utf_8_is_decoded_whole() {
+    let namespace = latin1("# é\nexport(\"café\", plain)\n");
+    let t = written(&namespace, latin1);
+    let s = summary(&t, "release");
+    assert_eq!((&s["package"], &s["version"], &s["license"]), (&json!("fixpkg"), &json!("1.0.0"), &json!("GPL-3")));
+    assert_eq!((&s["n_exports"], &s["n_fns_r"], &s["n_fns_r_exported"]), (&json!(2), &json!(3), &json!(2)));
+    assert_eq!((&s["loc_r"], &s["loc_src"], &s["n_fns_c"]), (&json!(6), &json!(4), &json!(1)));
+    assert_eq!((&s["roxygen_doc_coverage"], &s["value_doc_rate"]), (&json!(1.0), &json!(0.5)));
+    assert_eq!((&s["examples_coverage_fn"], &s["exported_fn_test_linkage"]), (&json!(0.5), &json!(1.0)));
+    // It reads as it does once each file is saved again in UTF-8.
+    assert_eq!(comparable(&t), comparable(&written(&namespace, utf8)));
+}
+
+#[test]
+fn a_package_with_a_pattern_is_decoded_whole() {
+    let namespace = b"exportPattern(\"^[^.]\")\n";
+    let t = written(namespace, latin1);
+    let s = summary(&t, "release");
+    assert_eq!((&s["package"], &s["n_exports"], &s["n_internal"]), (&json!("fixpkg"), &json!(2), &json!(1)));
+    assert_eq!((&s["roxygen_doc_coverage"], &s["value_doc_rate"]), (&json!(1.0), &json!(0.5)));
+    assert_eq!(comparable(&t), comparable(&written(namespace, utf8)));
+}
+
+#[test]
+fn in_any_other_package_a_file_that_is_not_utf_8_is_still_skipped() {
+    // What 0.5.2 gives, but for the name in single quotes, which matched no function there.
+    for namespace in ["export(plain)\n", "export('plain')\n", "exportPattern()\nexport(plain)\n", "# export\nimport(stats)\n"] {
+        let s = summary(&written(namespace.as_bytes(), latin1), "release");
+        assert_eq!((&s["package"], &s["license"]), (&json!(""), &Value::Null), "{namespace}");
+        assert_eq!((&s["loc_r"], &s["loc_src"], &s["n_fns_r"], &s["n_fns_c"]), (&json!(0), &json!(0), &json!(0), &json!(0)), "{namespace}");
+        let coverage = if namespace.contains("plain") { json!(0.0) } else { Value::Null };
+        assert_eq!(s["roxygen_doc_coverage"], coverage, "{namespace}");
+    }
+}
+
+/// The names of the help pages found for a package that exports café by a pattern.
+fn documented(encoding: &str, rd_line: &str) -> Value {
+    let desc = format!("{DESC}{encoding}");
+    let rd = latin1(&format!("\\name{{cafe}}\n{rd_line}\n\\alias{{café}}\n\\title{{T}}\n"));
+    let t = tree_bytes(&[
+        ("DESCRIPTION", desc.as_bytes()), ("NAMESPACE", b"exportPattern(\"^c\")\n"),
+        ("R/a.R", "café <- function() 1\n".as_bytes()), ("man/cafe.Rd", &rd),
+    ]);
+    summary(&t, "release")["roxygen_doc_coverage"].clone()
+}
+
+#[test]
+fn an_rd_file_is_decoded_by_its_own_encoding_first() {
+    // parse_Rd() in R 4.6.2 finds the alias café in the first five and not in the others.
+    for (encoding, line) in [
+        ("Encoding: latin1\n", ""),
+        ("", "\\encoding{latin1}"),
+        ("Encoding: UTF-8\n", "\\encoding{latin1}"),
+        ("Encoding: UTF-8\n", "  \\encoding{ISO-8859-1} % by hand"),
+        ("Encoding: latin1\n", "% \\encoding{UTF-8}"),
+    ] {
+        assert_eq!(documented(encoding, line), 1.0, "{encoding}{line}");
+    }
+    for (encoding, line) in [("", ""), ("Encoding: latin1\n", "\\encoding{UTF-8}"), ("Encoding: latin1\n", "\\encoding{UTF-8}\n\\encoding{latin1}")] {
+        assert_eq!(documented(encoding, line), 0.0, "{encoding}{line}");
+    }
+}
+
+#[test]
+fn only_description_code_and_help_are_decoded() {
+    let namespace: &[u8] = b"exportPattern(\"^c\")\n";
+    let with = |files: &[(&str, &[u8])]| {
+        let mut all: Vec<(&str, &[u8])> = vec![("DESCRIPTION", DESC.as_bytes()), ("NAMESPACE", namespace)];
+        all.extend(files);
+        summary(&tree_bytes(&all), "release")["loc_total"].clone()
+    };
+    let bytes: &[u8] = b"a \xe9\nb\n";
+    // A file of some other kind may not be text at all.
+    assert_eq!(with(&[("tests/saved.bin", bytes), ("src/data.dat", bytes), ("man/figures/f.webp", bytes)]), 0);
+    for file in ["R/a.R", "R/a.r", "R/a.S", "R/a.q", "man/a.Rd", "tests/a.R", "src/a.c", "src/a.h", "src/a.cpp", "src/a.f", "src/a.f95"] {
+        assert_eq!(with(&[(file, bytes)]), 2, "{file}");
+    }
+}
+
+#[test]
+fn the_debug_output_reads_the_same_package() {
+    let page = |write| {
+        let out = run(&["--explain", written(b"exportPattern(\"^[^.]\")\n", write).path(), "--input-kind", "release"]);
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).expect("utf-8 output").lines().map(str::to_string).collect::<BTreeSet<_>>()
+    };
+    assert_eq!(page(latin1), page(utf8));
+}

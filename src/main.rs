@@ -142,27 +142,69 @@ fn loc(content: &str) -> usize {
     lines.len()
 }
 
+/// Set in a package whose code, help and DESCRIPTION are decoded when they are not UTF-8, to the
+/// Encoding in DESCRIPTION. In any other package such a file is skipped. See `open_namespace`.
+static DECODED: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+
+/// A file's text. None when it is not UTF-8, unless this package's files are decoded.
 fn read(root: &Path, rel: &str) -> Option<String> {
-    std::fs::read_to_string(root.join(rel)).ok()
+    let bytes = std::fs::read(root.join(rel)).ok()?;
+    String::from_utf8(bytes).or_else(|e| in_this_package(rel, e.as_bytes()).ok_or(e)).ok()
 }
 
 /// A file's text with any invalid UTF-8 replaced, so a Latin-1 byte cannot hide it.
 fn read_lossy(root: &Path, rel: &str) -> Option<String> {
-    std::fs::read(root.join(rel)).ok().map(|b| String::from_utf8_lossy(&b).into_owned())
+    let bytes = std::fs::read(root.join(rel)).ok()?;
+    Some(String::from_utf8(bytes).unwrap_or_else(|e| {
+        in_this_package(rel, e.as_bytes()).unwrap_or_else(|| String::from_utf8_lossy(e.as_bytes()).into_owned())
+    }))
 }
 
-/// NAMESPACE as text. A file that is not UTF-8 is read by the Encoding in DESCRIPTION when that
-/// is Latin-1, as parseNamespaceFile() does (src/library/base/R/namespace.R in R 4.6.2). With any
-/// other Encoding, or none, the bytes that are not UTF-8 are replaced: R takes them in a comment,
-/// and no name written in ASCII is lost.
-fn read_namespace(root: &Path) -> Option<String> {
-    let bytes = std::fs::read(root.join("NAMESPACE")).ok()?;
-    Some(String::from_utf8(bytes).unwrap_or_else(|e| {
-        let bytes = e.into_bytes();
-        let desc = read_lossy(root, "DESCRIPTION").map(|t| parse_dcf(&t)).unwrap_or_default();
-        citation::decode(&bytes, desc.get("Encoding").map(String::as_str))
-            .unwrap_or_else(|| String::from_utf8_lossy(&bytes).into_owned())
-    }))
+/// The text of a file that is not UTF-8, in a package whose files are decoded. None for a file
+/// that is not DESCRIPTION, R code, help or compiled code: it may not be text.
+fn in_this_package(rel: &str, bytes: &[u8]) -> Option<String> {
+    let declared = DECODED.get()?.as_deref();
+    match file_ext(rel).to_ascii_lowercase().as_str() {
+        "rd" => Some(decoded(bytes, rd_encoding(bytes).as_deref().or(declared))),
+        "r" | "s" | "q" | "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hxx" | "f" | "f90" | "f95" | "f03" | "f08"
+        | "rs" => Some(decoded(bytes, declared)),
+        _ => (rel == "DESCRIPTION").then(|| decoded(bytes, declared)),
+    }
+}
+
+/// Bytes that are not UTF-8 as text: Latin-1 when `encoding` says so, else with what is not UTF-8
+/// replaced, which loses no name written in ASCII.
+fn decoded(bytes: &[u8], encoding: Option<&str>) -> String {
+    citation::decode(bytes, encoding).unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned())
+}
+
+/// The encoding an Rd file names, on the first line that begins with \encoding{}, as parse_Rd() takes
+/// it (src/library/tools/R/parseRd.R in R 4.6.2).
+fn rd_encoding(bytes: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(bytes);
+    regex!(r"(?mR)^\s*\\encoding\{([^}\r\n]*)\}").captures(&text).map(|c| c[1].to_string())
+}
+
+/// Reads NAMESPACE, and decides how the package's other files are read. Call it before any of them.
+///
+/// NAMESPACE is decoded by the Encoding in DESCRIPTION, as parseNamespaceFile() does
+/// (src/library/base/R/namespace.R in R 4.6.2). R takes a comment it can't convert, so nothing here
+/// makes the file unreadable.
+fn open_namespace(root: &Path, files: &[String], parser: &mut Parser) -> Namespace {
+    let bytes = exists(files, "NAMESPACE").then(|| std::fs::read(root.join("NAMESPACE")).ok()).flatten();
+    let Some(bytes) = bytes else { return Namespace::default() };
+    let declared = read_lossy(root, "DESCRIPTION").and_then(|t| parse_dcf(&t).remove("Encoding"));
+    let is_utf8 = std::str::from_utf8(&bytes).is_ok();
+    let ns = parse_namespace(&decoded(&bytes, declared.as_deref().filter(|_| !is_utf8)), parser);
+    // Why not every package: these two kinds are the ones whose exports 0.5.3 is the first to know,
+    // so a help page or an R file left out would now give a false figure where 0.5.2 gave none. They
+    // are also the ones that are read again for 0.5.3. Any other package must give what 0.5.2 gave,
+    // or its stored figures would no longer be this version's. The general repair is to drop this
+    // condition, in a version for which every package is read again.
+    if !is_utf8 || !ns.patterns.is_empty() {
+        let _ = DECODED.set(declared);
+    }
+    ns
 }
 
 /// Median of a slice (average of the two middle values for an even count).
@@ -3452,6 +3494,7 @@ fn print_parse_tree(f: &str, histogram: bool) {
 fn explain(dir: &str, kind: cli::InputKind) {
     let root = PathBuf::from(dir);
     let tree_files = list_files(&root);
+    open_namespace(&root, &tree_files, &mut r_parser());
     let desc = read(&root, "DESCRIPTION").map(|t| parse_dcf(&t)).unwrap_or_default();
     let package = desc.get("Package").map(|s| s.trim().to_string()).unwrap_or_default();
     let release = release_files::ReleaseList::for_input(&root, &tree_files, &package, kind);
@@ -3485,6 +3528,12 @@ fn main() {
     memory::on_a_deep_stack(run);
 }
 
+fn r_parser() -> Parser {
+    let mut parser = Parser::new();
+    parser.set_language(&tree_sitter_r::LANGUAGE.into()).expect("load tree-sitter-r");
+    parser
+}
+
 /// One run of the analyzer, from its arguments to its last record.
 fn run() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -3515,13 +3564,10 @@ fn run() {
     let t_run = std::time::Instant::now();
     let mut stats = RunStats::default();
 
-    let mut parser = Parser::new();
-    parser
-        .set_language(&tree_sitter_r::LANGUAGE.into())
-        .expect("load tree-sitter-r");
-
+    let mut parser = r_parser();
     let root = PathBuf::from(&dir);
     let tree_files = list_files(&root);
+    let ns = open_namespace(&root, &tree_files, &mut parser);
     let desc = read(&root, "DESCRIPTION").map(|t| parse_dcf(&t)).unwrap_or_default();
     let release = release_files::ReleaseList::for_input(
         &root,
@@ -3758,12 +3804,8 @@ fn run() {
     let version = get("Version");
 
     // --- NAMESPACE ---
-    let ns = exists(&files, "NAMESPACE")
-        .then(|| read_namespace(&root))
-        .flatten()
-        .map(|t| parse_namespace(&t, &mut parser))
-        .unwrap_or_default();
     let has_ns = exists(&files, "NAMESPACE");
+    let ns = if has_ns { ns } else { Namespace::default() };
     let t_r = std::time::Instant::now();
     let rule = exports::ExportRule::new(&ns.exports, &ns.patterns);
 
