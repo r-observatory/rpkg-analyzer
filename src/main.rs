@@ -759,10 +759,11 @@ fn metrics_functions(
     let lookup = build_fn_lookup(root, &r_files);
 
     let n_exports = exported.map(|names| names.len() as i64).filter(|_| has_ns);
-    // With a pattern these are the function records that are not exported. Without one they stay the
-    // distinct names of the line scan, as before 0.5.3.
+    // Names, as n_exports counts them. With a pattern they are those of the function records, and
+    // without one those of the line scan, as before 0.5.3.
     let n_internal = if rule.has_patterns() {
-        exports::count(fns.iter().map(|f| f.exported.map(|e| !e)))
+        let names: std::collections::HashSet<_> = fns.iter().map(|f| (&f.name, f.exported)).collect();
+        exports::count(names.iter().map(|(_, exported)| exported.map(|e| !e)))
     } else {
         exports::count(lookup.iter().map(|(nm, _, _)| rule.exports(nm).map(|e| !e)))
     };

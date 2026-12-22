@@ -165,8 +165,9 @@ fn with_a_pattern_the_function_counts_add_up_to_the_function_records() {
     assert_eq!(s["n_fns_r"], 8);
     assert_eq!(s["n_fns_r_exported"], 4);
     assert_eq!(s["n_fns_r_not_exported"], 4);
-    assert_eq!(s["n_internal"], 4);
-    // A name is one export however often it is defined: one, two<-, six and the list x.
+    // The two beside each other count names, however often one is defined: .three, .four and
+    // x$five are internal, and one, two<-, six and the list x are exports.
+    assert_eq!(s["n_internal"], 3);
     assert_eq!(s["n_exports"], 4);
 }
 
