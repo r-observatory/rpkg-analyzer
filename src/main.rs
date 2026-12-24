@@ -991,13 +991,14 @@ fn metrics_docs(
     let exports_filtered: Vec<&String> =
         exports.iter().filter(|e| !e.starts_with("pattern:")).collect();
 
+    let uncommented = |f: &str| strip_rd_comments(&read(root, f).unwrap_or_default());
+
     // Symbols declared per Rd file (\name + \alias).
     let mut rd_syms: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for f in &rd_files {
-        let text = read(root, f).unwrap_or_default();
-        let mut syms: Vec<String> = rd_all_blocks(&text, "name");
-        syms.extend(rd_all_blocks(&text, "alias"));
-        let syms: Vec<String> = syms.iter().map(|s| s.trim().to_string()).collect();
+        let text = uncommented(f);
+        let mut syms = rd_pages::names_in(&text, "name");
+        syms.extend(rd_pages::names_in(&text, "alias"));
         rd_syms.insert(f, syms);
     }
 
@@ -1073,7 +1074,7 @@ fn metrics_docs(
     } else {
         let n = ex_fn_rd
             .iter()
-            .filter(|f| rd_has_block(&read(root, f).unwrap_or_default(), "value"))
+            .filter(|f| rd_has_block(&uncommented(f), "value"))
             .count();
         Some(n as f64 / ex_fn_rd.len() as f64)
     };
@@ -1084,7 +1085,7 @@ fn metrics_docs(
     } else {
         let n = rd_files
             .iter()
-            .filter(|f| rd_has_block(&read(root, f).unwrap_or_default(), "references"))
+            .filter(|f| rd_has_block(&uncommented(f), "references"))
             .count();
         Some(n as f64 / n_rd as f64)
     };

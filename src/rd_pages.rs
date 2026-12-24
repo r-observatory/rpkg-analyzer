@@ -200,6 +200,11 @@ pub fn rd_unescape(s: &str) -> String {
     s.trim().replace("\\%", "%").replace("\\{", "{").replace("\\}", "}").replace("\\\\", "\\")
 }
 
+/// The names in every \name or every \alias of a page. `stripped` is its text without comments.
+pub fn names_in(stripped: &str, cmd: &str) -> Vec<String> {
+    crate::rd_all_blocks(stripped, cmd).iter().map(|s| rd_unescape(s)).collect()
+}
+
 /// What one help page says, read once.
 pub struct PageFacts {
     pub file: String,
@@ -218,10 +223,10 @@ pub fn page_facts(root: &Path, files: &[String], package: &str) -> Vec<PageFacts
         .into_iter()
         .map(|f| {
             let text = crate::strip_rd_comments(&crate::read_lossy(root, f).unwrap_or_default());
-            let mut names: Vec<String> = crate::rd_all_blocks(&text, "name").iter().map(|s| rd_unescape(s)).collect();
-            let aliases: Vec<String> = crate::rd_all_blocks(&text, "alias").iter().map(|s| rd_unescape(s)).collect();
+            let mut names = names_in(&text, "name");
+            let aliases = names_in(&text, "alias");
             let doc_type = DOC_TYPE.captures(&text).map(|c| c[1].to_string());
-            let package_overview = doc_type.as_deref() == Some("package") || aliases.iter().any(|a| *a == overview_alias);
+            let package_overview = doc_type.as_deref() == Some("package") || aliases.contains(&overview_alias);
             names.extend(aliases);
             PageFacts {
                 file: f.to_string(),

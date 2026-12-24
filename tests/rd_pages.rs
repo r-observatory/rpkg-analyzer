@@ -101,3 +101,31 @@ fn without_a_plain_export_the_denominator_falls_back() {
     assert_eq!(s["examples_coverage_fn"], serde_json::Value::Null);
     assert_eq!(s["examples_coverage_fn_basis"], serde_json::Value::Null);
 }
+
+#[test]
+fn a_page_of_an_operator_counts_toward_every_rate() {
+    let t = tree(&[
+        ("DESCRIPTION", DESC),
+        ("NAMESPACE", "export(f)\nexport(\"%>%\")\n"),
+        ("man/f.Rd", "\\name{f}\n\\alias{f}\n\\usage{f(x)}\n\\arguments{\\item{x}{A value.}}\n\\value{A value.}\n"),
+        ("man/pipe.Rd", "\\name{pipe}\n\\alias{\\%>\\%}\n\\usage{lhs \\%>\\% rhs}\n"),
+    ]);
+    let s = summary(&t, "release");
+    assert_eq!(s["roxygen_doc_coverage"], 1.0, "\\alias{{\\%>\\%}} names %>%");
+    assert_eq!(s["undocumented_params_rate"], 0.5, "the operator's two arguments are not described");
+    assert_eq!(s["value_doc_rate"], 0.5);
+}
+
+#[test]
+fn what_a_page_has_in_a_comment_is_not_counted() {
+    let t = tree(&[
+        ("DESCRIPTION", DESC),
+        ("NAMESPACE", "export(f)\nexport(g)\n"),
+        ("man/f.Rd", "\\name{f}\n\\alias{f}\n% \\alias{g}\n%\\value{A value.}\n%%~ \\references{A book.}\n"),
+        ("man/h.Rd", "\\name{h}\n\\references{50\\% of \\url{https://a.org/b\\%20c}.}\n"),
+    ]);
+    let s = summary(&t, "release");
+    assert_eq!(s["roxygen_doc_coverage"], 0.5);
+    assert_eq!(s["value_doc_rate"], 0.0);
+    assert_eq!(s["references_coverage"], 0.5);
+}
