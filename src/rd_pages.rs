@@ -196,7 +196,7 @@ static INTERNAL: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"\
 static DOC_TYPE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"\\docType\s*\{\s*([^}]*?)\s*\}").unwrap());
 
 /// An Rd name as R reads it: `\%>\%` is the operator `%>%`.
-fn rd_unescape(s: &str) -> String {
+pub fn rd_unescape(s: &str) -> String {
     s.trim().replace("\\%", "%").replace("\\{", "{").replace("\\}", "}").replace("\\\\", "\\")
 }
 

@@ -16,6 +16,7 @@ mod cache;
 mod citation;
 mod cli;
 mod exports;
+mod help_arguments;
 mod memory;
 mod news;
 mod rd_pages;
@@ -953,97 +954,6 @@ fn rd_has_block(text: &str, cmd: &str) -> bool {
     kept_regex(&pat).map(|re| re.is_match(text)).unwrap_or(false)
 }
 
-/// Extract parameter names from \usage block content (approximate):
-/// each call's top-level arguments, defaults removed, first seen kept.
-fn rd_usage_params(u: &str) -> Vec<String> {
-    if u.trim().is_empty() {
-        return vec![];
-    }
-    let comment_re = regex!(r"%[^\n]*");
-    let u = comment_re.replace_all(u, "");
-    let dots_re = regex!(r"\\dots|\\ldots");
-    let u = dots_re.replace_all(&u, "...");
-    let sig_re = regex!(r"[A-Za-z_.][A-Za-z0-9_.]*\s*\(");
-    let eq_re = regex!(r"\s*=.*$");
-
-    let mut params: Vec<String> = Vec::new();
-    for m in sig_re.find_iter(&u) {
-        let after = m.end();
-        if after >= u.len() {
-            continue;
-        }
-        let mut depth = 1i32;
-        let mut end_i: Option<usize> = None;
-        let mut idx = after;
-        for ch in u[after..].chars() {
-            if ch == '(' {
-                depth += 1;
-            } else if ch == ')' {
-                depth -= 1;
-                if depth == 0 {
-                    end_i = Some(idx);
-                    break;
-                }
-            }
-            idx += ch.len_utf8();
-        }
-        let Some(end_i) = end_i else { continue };
-        let sig = &u[after..end_i];
-
-        // Split by top-level commas only (respects nested parentheses).
-        let mut toks: Vec<&str> = Vec::new();
-        let mut d2 = 0i32;
-        let mut ts = 0usize;
-        let mut pos = 0usize;
-        for ch in sig.chars() {
-            match ch {
-                '(' => d2 += 1,
-                ')' => d2 -= 1,
-                ',' if d2 == 0 => {
-                    toks.push(&sig[ts..pos]);
-                    ts = pos + ch.len_utf8();
-                }
-                _ => {}
-            }
-            pos += ch.len_utf8();
-        }
-        if ts < sig.len() {
-            toks.push(&sig[ts..]);
-        }
-
-        for tok in toks {
-            let tok = tok.trim();
-            let pname = eq_re.replace(tok, "");
-            let pname = pname.trim();
-            if pname.is_empty() || pname == "..." {
-                continue;
-            }
-            let first_ok = pname
-                .chars()
-                .next()
-                .map(|c| c.is_ascii_alphabetic() || c == '_' || c == '.')
-                .unwrap_or(false);
-            if !first_ok {
-                continue;
-            }
-            params.push(pname.to_string());
-        }
-    }
-
-    let mut seen = std::collections::HashSet::new();
-    params.retain(|p| seen.insert(p.clone()));
-    params
-}
-
-/// Parameter names documented via \item{name}{} in \arguments content,
-/// each item's name as written, trimmed.
-fn rd_arg_names(args_text: &str) -> Vec<String> {
-    let re = regex!(r"\\item\s*\{([^{}]*)\}");
-    re.captures_iter(args_text)
-        .map(|c| c[1].trim().to_string())
-        .collect()
-}
-
 /// Component-wise version comparison (numeric_version semantics: shorter
 /// versions are zero-padded for comparison).
 fn version_ge(a: &[u64], b: &[u64]) -> bool {
@@ -1143,21 +1053,12 @@ fn metrics_docs(
     let undocumented_params_rate = if ex_fn_rd.is_empty() || exports_filtered.is_empty() {
         None
     } else {
+        let mut r = Parser::new();
+        r.set_language(&tree_sitter_r::LANGUAGE.into()).expect("load tree-sitter-r");
         let rates: Vec<f64> = ex_fn_rd
             .iter()
-            .filter_map(|f| {
-                let text = read(root, f).unwrap_or_default();
-                let ublk = rd_first_block(&text, "usage")?;
-                let params = rd_usage_params(&ublk.0);
-                if params.is_empty() {
-                    return None;
-                }
-                let ablk = rd_first_block(&text, "arguments");
-                let dnames: Vec<String> =
-                    ablk.map(|(c, _)| rd_arg_names(&c)).unwrap_or_default();
-                let undoc = params.iter().filter(|p| !dnames.contains(p)).count();
-                Some(undoc as f64 / params.len() as f64)
-            })
+            .filter_map(|f| help_arguments::shown_and_missing(&read(root, f)?, &mut r))
+            .map(|(shown, missing)| missing as f64 / shown as f64)
             .collect();
         if rates.is_empty() {
             None
