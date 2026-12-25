@@ -229,6 +229,7 @@ fn an_assignment_shows_arguments_only_as_a_replacement() {
         ("a name on the left", "y <- z\nf(x)", X, 0, 1),
         ("a call without arguments", "f() <- value\nf(x)", X, 0, 1),
         ("an equals sign", "g = h(y)\nf(x)", X, 0, 1),
+        ("written as calls", "`<-`(y, z)\n\"=\"(y, z)\nf(x)", X, 0, 1),
         ("the other name of the dots", r"f(x, \ldots)", X, 0, 1),
     ]);
 }

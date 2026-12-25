@@ -221,6 +221,10 @@ fn is_data_set(call: Node, code: &str) -> bool {
 /// Adds the arguments of a call, an operator's operands among them.
 fn add_arguments(call: Node, code: &str, names: &mut BTreeSet<String>) {
     let field = |name| call.child_by_field_name(name);
+    // `<-`(x, y) assigns as x <- y does.
+    if field("function").is_some_and(|f| matches!(text(f, code).as_str(), "<-" | "=")) {
+        return;
+    }
     let (lhs, rhs) = (field("lhs"), field("rhs"));
     let mut arguments: Vec<Node> = match field("operator").map(|o| o.kind()) {
         // f(x) <- value is a call of `f<-`, with `value` as its last argument.
