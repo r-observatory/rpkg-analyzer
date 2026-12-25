@@ -100,6 +100,9 @@ fn a_script_that_writes_a_test_is_a_script() {
     let s = summary(&tree(&[("DESCRIPTION", DESC), ("tests/predict.Rin", "cat(\"1\", file = \"predict.R\")\n")]), "release");
     assert_eq!(s["test_framework_primary"], "scripts");
     assert_eq!(s["n_test_units"], 1);
+    // With what it writes beside it, it is still one script, and another file is another.
+    let both = tree(&[("DESCRIPTION", DESC), ("tests/a.Rin", "1\n"), ("tests/a.R", "1\n"), ("tests/b.Rin", "1\n")]);
+    assert_eq!(summary(&both, "release")["n_test_units"], 2);
 }
 
 #[test]

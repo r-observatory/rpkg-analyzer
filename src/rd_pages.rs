@@ -222,7 +222,7 @@ pub fn page_facts(root: &Path, files: &[String], package: &str) -> Vec<PageFacts
     rd_page_files(files)
         .into_iter()
         .map(|f| {
-            let text = crate::strip_rd_comments(&crate::read_lossy(root, f).unwrap_or_default());
+            let text = crate::strip_rd_comments(&crate::read(root, f).unwrap_or_default());
             let mut names = names_in(&text, "name");
             let aliases = names_in(&text, "alias");
             let doc_type = DOC_TYPE.captures(&text).map(|c| c[1].to_string());

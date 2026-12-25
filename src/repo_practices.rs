@@ -77,9 +77,8 @@ pub fn metrics_repo_practices(root: &Path, tree_files: &[String], kind: InputKin
         ci_type.push("circleci".to_string());
     }
     let ci_matrix_breadth = super::gha_matrix_breadth(root, &ci_yml);
-    let ci_pr_gated = ci_yml
-        .iter()
-        .any(|f| super::read(root, f).map(|c| c.contains("pull_request")).unwrap_or(false));
+    let ci_pr_gated =
+        super::any_known(ci_yml.iter().map(|f| super::read(root, f).map(|c| c.contains("pull_request"))));
 
     let has_pkgdown = PKGDOWN_CONFIG_PATHS.iter().any(|p| super::exists(tree_files, p));
     let has_coc = at_root_or_github(tree_files, &COC_FILES);
@@ -93,8 +92,8 @@ pub fn metrics_repo_practices(root: &Path, tree_files: &[String], kind: InputKin
     RepoPractices {
         ci_present: presence(ci_present),
         ci_type: ci_known.then_some(ci_type),
-        ci_matrix_breadth: ci_known.then_some(ci_matrix_breadth),
-        ci_pr_gated: ci_known.then_some(ci_pr_gated),
+        ci_matrix_breadth: ci_matrix_breadth.filter(|_| ci_known),
+        ci_pr_gated: ci_pr_gated.filter(|_| ci_known),
         has_pkgdown: presence(has_pkgdown),
         has_code_of_conduct: presence(has_coc),
         has_contributing_guide: presence(has_contributing),
