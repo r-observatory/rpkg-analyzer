@@ -2082,8 +2082,11 @@ struct FnStat {
     loc: usize,
     n_params: i64,
     cyclocomp: i64,
+    /// The functions it calls, but for those it takes from another package by `pkg::`.
     calls: Vec<String>,
     native_calls: Vec<String>,
+    /// It calls .Deprecated(), .Defunct() or lifecycle::deprecate_*().
+    deprecated: bool,
     /// Its source has a call that captures or evaluates an expression.
     nse: bool,
 }
@@ -2115,6 +2118,14 @@ fn call_fn_name(call: &tree_sitter::Node, bytes: &[u8]) -> Option<String> {
             .map(str::to_string),
         _ => None,
     }
+}
+
+/// Whether the call is `pkg::name()` or `pkg:::name()` with a `pkg` that is not `package`.
+fn calls_another_package(call: &tree_sitter::Node, bytes: &[u8], package: &str) -> bool {
+    call.child_by_field_name("function")
+        .filter(|f| f.kind() == "namespace_operator")
+        .and_then(|f| f.child_by_field_name("lhs"))
+        .is_some_and(|pkg| pkg.utf8_text(bytes).is_ok_and(|name| unquoted(name) != package))
 }
 
 /// Cyclomatic complexity: 1 + decision points (if/for/while/repeat, && and ||).
@@ -2812,6 +2823,7 @@ fn metrics_ast(
     root: &Path,
     files: &[String],
     rule: &exports::ExportRule,
+    package: &str,
     parser: &mut Parser,
 ) -> (Vec<FnStat>, std::collections::BTreeSet<String>, Oo) {
     let r_files = r_files(files);
@@ -2870,6 +2882,7 @@ fn metrics_ast(
             // call sites within this function's body (for the call-network)
             let mut calls = Vec::new();
             let mut native_calls = Vec::new();
+            let mut deprecated = false;
             let mut bst = vec![rhs];
             while let Some(n) = bst.pop() {
                 if n.kind() == "call" {
@@ -2882,7 +2895,13 @@ fn metrics_ast(
                                 }
                             }
                         }
-                        calls.push(cn);
+                        deprecated |= matches!(
+                            cn.as_str(),
+                            ".Deprecated" | ".Defunct" | "deprecate_soft" | "deprecate_warn" | "deprecate_stop"
+                        );
+                        if !calls_another_package(&n, bytes, package) {
+                            calls.push(cn);
+                        }
                     }
                 }
                 let mut c = n.walk();
@@ -2901,6 +2920,7 @@ fn metrics_ast(
                 cyclocomp: cyclocomp(rhs, bytes),
                 calls,
                 native_calls,
+                deprecated,
                 nse: rhs.utf8_text(bytes).is_ok_and(has_nse_call),
             });
         }
@@ -3652,7 +3672,7 @@ fn run() {
     let rule = exports::ExportRule::new(&ns.exports, &ns.patterns);
 
     // AST-derived per-function stats + OO kinds (new v2 metrics).
-    let (fn_stats, defined, oo) = metrics_ast(&root, &files, &rule, &mut parser);
+    let (fn_stats, defined, oo) = metrics_ast(&root, &files, &rule, &package, &mut parser);
     let exported = rule.exported(&ns.exports, &defined);
     let funcs = metrics_functions(&root, &files, exported.as_deref(), &fn_stats, &rule, has_ns, &package);
     // Without the whole list the help and test measures have no figure, which is what they give
@@ -3697,12 +3717,7 @@ fn run() {
     stats.cache_errors = src_cache.stats.errors;
     stats.verify_mismatch = src_cache.stats.verify_mismatch;
 
-    // Deprecated R functions: body calls .Deprecated/.Defunct or lifecycle::deprecate_*.
-    let dep_calls = [".Deprecated", ".Defunct", "deprecate_soft", "deprecate_warn", "deprecate_stop"];
-    let n_deprecated_functions = fn_stats
-        .iter()
-        .filter(|f| f.calls.iter().any(|c| dep_calls.contains(&c.as_str())))
-        .count() as i64;
+    let n_deprecated_functions = fn_stats.iter().filter(|f| f.deprecated).count() as i64;
     // LOC per function split by exported vs internal.
     let exp_locs = of_fns(true, |f| f.loc as i64);
     let int_locs = of_fns(false, |f| f.loc as i64);

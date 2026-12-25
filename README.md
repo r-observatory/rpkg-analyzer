@@ -391,8 +391,10 @@ nodes per code line).
 
 ### Call network
 
-Syntactic R call graph (an edge is one function calling another package
-function). `net_n_nodes`, `net_n_edges`, `net_n_clusters`, `net_n_isolated`,
+Syntactic R call graph (an edge is one function calling another function of the
+package). `pkg::name()` and `pkg:::name()` make an edge only where `pkg` is the
+package itself; up to 0.5.3 `base::union()` was a call of the package's own
+`union`. `net_n_nodes`, `net_n_edges`, `net_n_clusters`, `net_n_isolated`,
 `net_node_degree_mean/median/max`, `net_n_terminal_nodes`,
 `net_betweenness_mean/median/max` (Brandes betweenness). Definitions are our own.
 
