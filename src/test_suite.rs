@@ -18,8 +18,8 @@ static HELPER: LazyLock<regex::Regex> = LazyLock::new(|| re(r"^tests/testthat/(?
 static TESTTHAT_TEST: LazyLock<regex::Regex> = LazyLock::new(|| re(r"^tests/testthat/test[^/]*\.[Rr]$"));
 static SCRIPT: LazyLock<regex::Regex> = LazyLock::new(|| re(r"^tests/[^/]+\.[Rr]$"));
 static ROUT_SAVE: LazyLock<regex::Regex> = LazyLock::new(|| re(r"^tests/[^/]+\.Rout\.save$"));
-static WRAPPER_FILE: LazyLock<regex::Regex> =
-    LazyLock::new(|| re(r"^(?:tests/testthat/(?:helper|setup)[^/]*|R/[^/]*)\.[Rr]$"));
+static HELPER_R_FILE: LazyLock<regex::Regex> =
+    LazyLock::new(|| re(r"^tests/testthat/(?:helper|setup)[^/]*\.[Rr]$"));
 static TINYTEST_CALL: LazyLock<regex::Regex> = LazyLock::new(|| re(r"tinytest::"));
 static RUNIT_CALL: LazyLock<regex::Regex> =
     LazyLock::new(|| re(r#"RUnit::|library\(\s*['"]?RUnit|runTestSuite|BiocGenerics:::testPackage"#));
@@ -196,7 +196,7 @@ fn collect_blocks<'a>(node: Node<'a>, src: &str, gated: bool, out: &mut Vec<(Nod
 /// Top-level functions in the helpers and R/ whose body calls a CRAN skip.
 fn skip_wrappers(root: &Path, files: &[String], parser: &mut Parser) -> HashSet<String> {
     let mut out = HashSet::new();
-    for f in files.iter().filter(|f| WRAPPER_FILE.is_match(f)) {
+    for f in files.iter().filter(|f| HELPER_R_FILE.is_match(f) || crate::is_r_file(f)) {
         let Some(src) = crate::read_lossy(root, f) else { continue };
         let Some(tree) = parse(parser, &src) else { continue };
         let root_node = tree.root_node();

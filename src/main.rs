@@ -242,6 +242,17 @@ fn language_for_ext(path: &str) -> Option<tree_sitter::Language> {
     })
 }
 
+/// The package's R code: the files of R/, R/unix and R/windows that R reads, by any of its five
+/// endings, as list_files_with_type(type = "code") finds them (src/library/tools/R/utils.R in
+/// R 4.6.2). Every figure about the R code reads these.
+fn is_r_file(path: &str) -> bool {
+    regex!(r"^R/(?:(?:unix|windows)/)?[A-Za-z0-9][^/]*\.[RrSsq]$").is_match(path)
+}
+
+fn r_files(files: &[String]) -> Vec<&str> {
+    files.iter().map(String::as_str).filter(|f| is_r_file(f)).collect()
+}
+
 static VENDORED_SRC: std::sync::LazyLock<regex::Regex> =
     std::sync::LazyLock::new(|| regex::Regex::new(r"^src/rust/vendor[^/]*/|^src/(?:[^/]+/)*target/").unwrap());
 
@@ -657,8 +668,7 @@ fn metrics_tests(
     let test_files = find_files(files, r"^tests/");
     let has_tests = !test_files.is_empty();
 
-    let r_files = find_files(files, r"^R/");
-    let loc_r = loc_sum(root, &r_files);
+    let loc_r = loc_sum(root, &r_files(files));
     let loc_tests = loc_sum(root, &test_files);
     let test_to_code_ratio = (loc_r != 0).then(|| loc_tests as f64 / loc_r as f64);
 
@@ -805,7 +815,7 @@ fn metrics_functions(
     has_ns: bool,
     package: &str,
 ) -> Functions {
-    let r_files = find_files(files, r"^R/.*\.[Rr]$");
+    let r_files = r_files(files);
     let lookup = build_fn_lookup(root, &r_files);
 
     let n_exports = exported.map(|names| names.len() as i64).filter(|_| has_ns);
@@ -1228,7 +1238,7 @@ fn body_has_on_exit(body: &[String], on_exit_re: &regex::Regex) -> bool {
 
 fn metrics_health(_desc: &BTreeMap<String, String>, root: &Path, files: &[String]) -> Health {
     // ---- R/ file inventory ----
-    let r_files = find_files(files, r"^R/.*\.R$");
+    let r_files = r_files(files);
     let mut r_loc: i64 = 0;
     let mut file_lines: Vec<Vec<String>> = Vec::new();
     for &f in &r_files {
@@ -1735,7 +1745,7 @@ fn unbox_str_vec(v: Vec<String>) -> serde_json::Value {
 }
 
 fn metrics_security(desc: &BTreeMap<String, String>, root: &Path, files: &[String]) -> Security {
-    let r_files = find_files(files, r"^R/.*\.R$");
+    let r_files = r_files(files);
 
     // shared regexes for (1) unsafe_pattern_score and (2) install-time surface
     let eval_parse_re = regex!(r"eval\s*\(\s*parse\s*\(\s*text\s*=");
@@ -2161,7 +2171,7 @@ fn metrics_nexpr(root: &Path, files: &[String], parser: &mut Parser) -> Option<f
         "namespace_operator",
     ];
     let mut counts: Vec<i64> = Vec::new();
-    for f in find_files(files, r"^R/.*\.[Rr]$") {
+    for f in r_files(files) {
         let Some(content) = read(root, &f) else { continue };
         let Some(tree) = parser.parse(&content, None) else { continue };
         let n_lines = content.lines().count().max(1);
@@ -2797,7 +2807,7 @@ fn metrics_ast(
     rule: &exports::ExportRule,
     parser: &mut Parser,
 ) -> (Vec<FnStat>, std::collections::BTreeSet<String>, Oo) {
-    let r_files = find_files(files, r"^R/.*\.[Rr]$");
+    let r_files = r_files(files);
     let mut fns = Vec::new();
     let mut defined = std::collections::BTreeSet::new();
     let mut oo = Oo::default();
@@ -2907,7 +2917,7 @@ fn ext_category(ext: &str) -> &'static str {
     match ext.to_ascii_lowercase().as_str() {
         "r" | "c" | "cc" | "cpp" | "cxx" | "h" | "hpp" | "hxx" | "f" | "f90" | "f95" | "f03"
         | "f08" | "rs" | "py" | "java" | "scala" | "jl" | "go" | "sh" | "bash" | "pl" | "rb"
-        | "lua" | "sql" | "stan" | "jags" | "bug" | "s" | "asm" => "code",
+        | "lua" | "sql" | "stan" | "jags" | "bug" | "s" | "q" | "asm" => "code",
         "rmd" | "qmd" | "rnw" | "rd" | "md" | "markdown" | "tex" | "ltx" | "rst" | "org"
         | "adoc" | "asciidoc" | "ipynb" | "texi" | "pod" => "documentation",
         "csv" | "tsv" | "rda" | "rdata" | "rds" | "json" | "ndjson" | "xml" | "parquet"
@@ -2920,6 +2930,9 @@ fn ext_category(ext: &str) -> &'static str {
 }
 
 fn lang_of(path: &str) -> Lang {
+    if is_r_file(path) {
+        return Lang::R;
+    }
     match path.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
         "r" => Lang::R,
         "c" | "cc" | "cpp" | "cxx" | "h" | "hpp" | "hxx" => Lang::C,
@@ -3011,10 +3024,10 @@ struct WhiteSpace {
 }
 
 fn metrics_whitespace(root: &Path, files: &[String]) -> WhiteSpace {
-    let subdir = |prefix: &str| -> (i64, i64, i64) {
+    let lines_of = |wanted: fn(&str) -> bool| -> (i64, i64, i64) {
         let (mut blank, mut comment, mut total) = (0i64, 0i64, 0i64);
         for f in files {
-            if !f.starts_with(prefix) || is_noncode(f) {
+            if !wanted(f) || is_noncode(f) {
                 continue;
             }
             let Some(c) = read(root, f) else { continue };
@@ -3026,9 +3039,9 @@ fn metrics_whitespace(root: &Path, files: &[String]) -> WhiteSpace {
         (blank, comment, total)
     };
     let rel = |blank: i64, total: i64| (total > 0).then(|| blank as f64 / total as f64);
-    let (br, cr, tr) = subdir("R/");
-    let (bs, cs, ts) = subdir("src/");
-    let (bt, ct, tt) = subdir("tests/");
+    let (br, cr, tr) = lines_of(is_r_file);
+    let (bs, cs, ts) = lines_of(|f| f.starts_with("src/"));
+    let (bt, ct, tt) = lines_of(|f| f.starts_with("tests/"));
     WhiteSpace {
         blank_lines_r: br,
         comment_lines_r: cr,
@@ -3039,7 +3052,7 @@ fn metrics_whitespace(root: &Path, files: &[String]) -> WhiteSpace {
         blank_lines_tests: bt,
         comment_lines_tests: ct,
         rel_space_tests: rel(bt, tt),
-        indentation: detect_indentation(root, &find_files(files, r"^R/.*\.[Rr]$")),
+        indentation: detect_indentation(root, &r_files(files)),
     }
 }
 
@@ -3408,7 +3421,7 @@ fn run() {
     let mut has_src = false;
 
     for f in &files {
-        let in_r = f.starts_with("R/");
+        let in_r = is_r_file(f);
         let in_src = is_src_file(f);
         let in_tests = f.starts_with("tests/");
         let in_docs = f.starts_with("man/");
@@ -3640,7 +3653,8 @@ fn run() {
     let known_exports = exported.as_deref().unwrap_or_default();
     let nexpr = metrics_nexpr(&root, &files, &mut parser);
     stats.ms_r += ms_since(t_r);
-    stats.files_r = find_files(&files, r"^R/.*\.[Rr]$").len() as u64;
+    let files_r = r_files(&files).len();
+    stats.files_r = files_r as u64;
     let fn_locs: Vec<i64> = fn_stats.iter().map(|f| f.loc as i64).collect();
     let fn_cyclos: Vec<i64> = fn_stats.iter().map(|f| f.cyclocomp).collect();
     let n_fns_r = fn_stats.len();
@@ -3711,7 +3725,7 @@ fn run() {
     let ga_re = regex!(r"<<-");
     let (mut n_native_calls, mut n_library_calls, mut n_internal_calls, mut n_global_assign) =
         (0i64, 0i64, 0i64, 0i64);
-    for f in &find_files(&files, r"^R/.*\.[Rr]$") {
+    for f in r_files(&files) {
         let Some(c) = read(&root, f) else { continue };
         n_native_calls += native_re.find_iter(&c).count() as i64;
         n_library_calls += library_re.find_iter(&c).count() as i64;
@@ -3761,7 +3775,6 @@ fn run() {
     let vig = vignettes::vignette_facts(&root, &files);
     let num_demos = find_files(&files, r"^demo/.*\.[Rr]$").len();
     let count_prefix = |p: &str| files.iter().filter(|f| f.starts_with(p)).count();
-    let files_r = count_prefix("R/");
     let files_src = count_prefix("src/");
     let files_tests = count_prefix("tests/");
     let files_inst = count_prefix("inst/include/"); // inst counts only inst/include

@@ -256,6 +256,14 @@ names), `datasets` (object names from `data/datalist` or file stems),
 `num_vignettes`, `num_demos`, `files_r`, `files_src`, `files_tests`,
 `files_inst` (`inst/include` only), `files_vignettes`.
 
+The package's R code is the files R reads: those in `R/`, `R/unix` and `R/windows` whose name
+begins with an ASCII letter or digit and ends in `.R`, `.r`, `.S`, `.s` or `.q`. `files_r`,
+`loc_r` and every other figure about the R code read these and no others, so `R/sysdata.rda`, a
+README in `R/` and any other subdirectory of `R/` count nowhere among them. Up to 0.5.3 the
+functions came from the `.R` and `.r` files anywhere under `R/`, the figures per 1,000 lines and
+`unsafe_pattern_score` from the `.R` files alone, `files_r` counted every file under `R/` and
+`loc_r` the lines of every text file there.
+
 ### R functions
 
 `n_fns_r`, `n_fns_r_exported`, `n_fns_r_not_exported`; `loc_per_fn_mean/median`
