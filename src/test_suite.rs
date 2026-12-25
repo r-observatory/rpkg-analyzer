@@ -211,7 +211,7 @@ fn skip_wrappers(root: &Path, files: &[String], parser: &mut Parser) -> HashSet<
                 && rhs.kind() == "function_definition"
                 && calls_any(rhs, &src, &|n| CRAN_SKIPS.contains(&n))
             {
-                out.insert(text(lhs, &src).to_string());
+                out.insert(crate::unquoted(text(lhs, &src)).to_string());
             }
         }
     }

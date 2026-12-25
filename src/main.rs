@@ -2070,7 +2070,7 @@ struct FnStat {
     n_params: i64,
     cyclocomp: i64,
     /// The functions it calls, but for those it takes from another package by `pkg::`.
-    calls: Vec<String>,
+    calls: BTreeSet<String>,
     native_calls: Vec<String>,
     /// It calls .Deprecated(), .Defunct() or lifecycle::deprecate_*().
     deprecated: bool,
@@ -2094,25 +2094,67 @@ struct Oo {
     uses_usemethod: bool,
 }
 
+/// The name a symbol or a string gives, or either after `pkg::`, without its quotes or backticks.
+fn name_of(n: tree_sitter::Node, bytes: &[u8]) -> Option<String> {
+    let n = if n.kind() == "namespace_operator" { n.child_by_field_name("rhs")? } else { n };
+    let text = n.utf8_text(bytes).ok()?;
+    matches!(n.kind(), "identifier" | "string").then(|| unquoted(text).to_string())
+}
+
 fn call_fn_name(call: &tree_sitter::Node, bytes: &[u8]) -> Option<String> {
-    let f = call.child_by_field_name("function")?;
-    match f.kind() {
-        "identifier" => f.utf8_text(bytes).ok().map(str::to_string),
-        // e.g. R6::R6Class -> take the rhs symbol
-        "namespace_operator" => f
-            .child_by_field_name("rhs")
-            .and_then(|r| r.utf8_text(bytes).ok())
-            .map(str::to_string),
-        _ => None,
-    }
+    name_of(call.child_by_field_name("function")?, bytes)
 }
 
 /// Whether the call is `pkg::name()` or `pkg:::name()` with a `pkg` that is not `package`.
 fn calls_another_package(call: &tree_sitter::Node, bytes: &[u8], package: &str) -> bool {
     call.child_by_field_name("function")
-        .filter(|f| f.kind() == "namespace_operator")
+        .filter(|f| f.kind() == "namespace_operator" && call.kind() == "call")
         .and_then(|f| f.child_by_field_name("lhs"))
         .is_some_and(|pkg| pkg.utf8_text(bytes).is_ok_and(|name| unquoted(name) != package))
+}
+
+/// The function R looks up to evaluate `n`: that of a call, or the one named as an operator is.
+fn called_name(n: &tree_sitter::Node, bytes: &[u8]) -> Option<String> {
+    let operator = match n.kind() {
+        "call" => return call_fn_name(n, bytes),
+        "subset" => "[",
+        "subset2" => "[[",
+        _ => n.child_by_field_name("operator")?.utf8_text(bytes).ok()?,
+    };
+    // What the parser makes of the others.
+    match operator {
+        "->" => Some("<-".into()),
+        "->>" => Some("<<-".into()),
+        "**" => Some("^".into()),
+        "|>" => None,
+        _ => Some(operator.into()),
+    }
+}
+
+/// The two sides of an assignment: what is assigned to, and the value.
+fn assignment<'a>(n: tree_sitter::Node<'a>, bytes: &[u8]) -> Option<(tree_sitter::Node<'a>, tree_sitter::Node<'a>)> {
+    let (lhs, rhs) = (n.child_by_field_name("lhs")?, n.child_by_field_name("rhs")?);
+    match n.child_by_field_name("operator")?.utf8_text(bytes).ok()? {
+        "<-" | "<<-" | "=" => Some((lhs, rhs)),
+        "->" | "->>" => Some((rhs, lhs)),
+        _ => None,
+    }
+}
+
+/// The part of `n` that is assigned to: the target of an assignment and, where `n` is itself
+/// `assigned` to, its first argument, which is `x` in `f(x) <- v`.
+fn assigned_part<'a>(n: tree_sitter::Node<'a>, assigned: bool, bytes: &[u8]) -> Option<tree_sitter::Node<'a>> {
+    if !assigned {
+        return assignment(n, bytes).map(|(target, _)| target);
+    }
+    n.child_by_field_name(match n.kind() {
+        "call" => "arguments",
+        "arguments" => "argument",
+        "argument" => "value",
+        "subset" | "subset2" => "function",
+        "extract_operator" => "lhs",
+        _ => return None,
+    })
 }
 
 /// Cyclomatic complexity: 1 + decision points (if/for/while/repeat, && and ||).
@@ -2779,21 +2821,11 @@ fn scan_src(root: &Path, files: &[String], cache: &mut cache::Cache) -> SrcScan 
 /// The names a top-level statement assigns to: every one of `a <- b <- 1`, and `a` of `1 -> a`.
 /// None for `x$a <- 1`, which changes x.
 fn assigned_names(statement: tree_sitter::Node, bytes: &[u8], names: &mut std::collections::BTreeSet<String>) {
-    if statement.kind() != "binary_operator" {
-        return;
-    }
-    let side = |field| statement.child_by_field_name(field);
-    let (target, value) = match side("operator").and_then(|o| o.utf8_text(bytes).ok()) {
-        Some("<-" | "<<-" | "=") => (side("lhs"), side("rhs")),
-        Some("->" | "->>") => (side("rhs"), side("lhs")),
-        _ => return,
-    };
-    if let Some(name) = target.filter(|t| defines_name(*t)).and_then(|t| t.utf8_text(bytes).ok()) {
+    let Some((target, value)) = assignment(statement, bytes) else { return };
+    if let Some(name) = target.utf8_text(bytes).ok().filter(|_| defines_name(target)) {
         names.insert(unquoted(name).to_string());
     }
-    if let Some(value) = value {
-        assigned_names(value, bytes, names);
-    }
+    assigned_names(value, bytes, names);
 }
 
 /// Whether assigning to `target` defines a name in the namespace.
@@ -2866,34 +2898,40 @@ fn metrics_ast(
                     p.children(&mut pc).filter(|c| c.kind() == "parameter").count() as i64
                 })
                 .unwrap_or(0);
-            // call sites within this function's body (for the call-network)
-            let mut calls = Vec::new();
+            // What this function calls. R evaluates `g(f(x)) <- v` as calls of f, `g<-` and `f<-`, so each
+            // part goes with whether its value is taken and whether it is assigned to.
+            let mut calls = BTreeSet::new();
             let mut native_calls = Vec::new();
             let mut deprecated = false;
-            let mut bst = vec![rhs];
-            while let Some(n) = bst.pop() {
-                if n.kind() == "call" {
-                    if let Some(cn) = call_fn_name(&n, bytes) {
-                        // a native call also carries its routine symbol (the R->C bridge)
-                        if matches!(cn.as_str(), ".Call" | ".C" | ".Fortran" | ".External" | ".External2") {
-                            if let Some(args) = n.child_by_field_name("arguments") {
-                                if let Some(sym) = first_arg_symbol(args, bytes) {
-                                    native_calls.push(sym);
-                                }
+            let mut bst = vec![(rhs, true, false)];
+            while let Some((n, taken, assigned)) = bst.pop() {
+                if let Some(cn) = called_name(&n, bytes) {
+                    // a native call also carries its routine symbol (the R->C bridge)
+                    if matches!(cn.as_str(), ".Call" | ".C" | ".Fortran" | ".External" | ".External2") {
+                        if let Some(args) = n.child_by_field_name("arguments") {
+                            if let Some(sym) = first_arg_symbol(args, bytes) {
+                                native_calls.push(sym);
                             }
                         }
-                        deprecated |= matches!(
-                            cn.as_str(),
-                            ".Deprecated" | ".Defunct" | "deprecate_soft" | "deprecate_warn" | "deprecate_stop"
-                        );
-                        if !calls_another_package(&n, bytes, package) {
-                            calls.push(cn);
+                    }
+                    deprecated |= matches!(
+                        cn.as_str(),
+                        ".Deprecated" | ".Defunct" | "deprecate_soft" | "deprecate_warn" | "deprecate_stop"
+                    );
+                    if !calls_another_package(&n, bytes, package) {
+                        if assigned {
+                            calls.insert(format!("{cn}<-"));
+                        }
+                        if taken {
+                            calls.insert(cn);
                         }
                     }
                 }
+                let target = assigned_part(n, assigned, bytes);
                 let mut c = n.walk();
                 for ch in n.children(&mut c) {
-                    bst.push(ch);
+                    let is_target = target == Some(ch);
+                    bst.push((ch, assigned || !is_target, is_target));
                 }
             }
             fns.push(FnStat {
@@ -3179,7 +3217,7 @@ fn graph_from_calls(
 
 fn metrics_network(fns: &[FnStat]) -> (Network, Vec<(String, String)>) {
     let names: Vec<String> = fns.iter().map(|f| f.name.clone()).collect();
-    let calls: Vec<Vec<String>> = fns.iter().map(|f| f.calls.clone()).collect();
+    let calls: Vec<Vec<String>> = fns.iter().map(|f| f.calls.iter().cloned().collect()).collect();
     graph_from_calls(&names, &calls)
 }
 

@@ -57,3 +57,64 @@ fn what_is_counted_by_name_still_counts_with_its_package() {
     assert_eq!(s["n_native_call_sites"], 1);
     assert_eq!(s["n_r6_classes"], 1);
 }
+
+/// What `code` calls, in a package that defines all of `functions` and nothing else.
+fn called(functions: &[&str], code: &str) -> Vec<String> {
+    let defined: String = functions.iter().map(|f| format!("`{f}` <- function(...) 1\n")).collect();
+    let (_, edges) = graph(&format!("{defined}caller <- function(x, y, v) {{\n  {code}\n}}\n"));
+    let mut names: Vec<String> = edges.into_iter().map(|(from, to)| (from == "caller").then_some(to).expect("a call by caller")).collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_name_in_quotes_or_backticks_is_called() {
+    for code in ["`f`(x)", "\"f\"(x)", "'f'(x)", "fixpkg::`f`(x)", "fixpkg:::\"f\"(x)", "`fixpkg`::f(x)"] {
+        assert_eq!(called(&["f"], code), ["f"], "{code}");
+    }
+    assert_eq!(called(&["f"], "other::`f`(x)"), [""; 0]);
+}
+
+#[test]
+fn an_operator_the_package_defines_is_called() {
+    // The name R's evaluator looks up for each.
+    for (code, name) in [
+        ("x %+% y", "%+%"), ("x + y", "+"), ("-x", "-"), ("!x", "!"), ("x[1]", "["), ("x[[1]]", "[["), ("x$a", "$"), ("x@a", "@"),
+        ("x && y", "&&"), ("x := y", ":="), ("~x", "~"), ("?x", "?"), ("x ** y", "^"), ("x::y", "::"), ("y <- x", "<-"),
+        ("x -> y", "<-"), ("x ->> y", "<<-"), ("y = x", "="),
+    ] {
+        assert_eq!(called(&[name, "f"], code), [name], "{code}");
+    }
+    // An operator is what it is with a value of another package beside it.
+    assert_eq!(called(&["[", "%+%"], "other::x[1] %+% other::f(y)"), ["%+%", "["]);
+    // The parser makes f(x) of the first, and nothing calls the method in the second.
+    assert_eq!(called(&["|>", "f"], "x |> f()"), ["f"]);
+    assert_eq!(called(&["+.money", "[.money"], "x[1] + y"), [""; 0]);
+}
+
+#[test]
+fn an_assignment_to_a_call_calls_the_replacement_function() {
+    // As R 4.6.2 evaluates them, with functions that say when they are called.
+    let functions = ["f", "f<-", "g", "g<-", "h", "h<-", "[", "[<-", "[[", "[[<-", "$", "$<-", "@", "@<-"];
+    for (code, names) in [
+        ("f(x) <- v", vec!["f<-"]),
+        ("f(x) = v", vec!["f<-"]),
+        ("f(x) <<- v", vec!["f<-"]),
+        ("v -> f(x)", vec!["f<-"]),
+        ("`f`(x) <- v", vec!["f<-"]),
+        ("fixpkg::f(x) <- v", vec!["f<-"]),
+        ("other::f(x) <- v", vec![]),
+        ("g(f(x)) <- v", vec!["f", "f<-", "g<-"]),
+        ("h(g(f(x))) <- v", vec!["f", "f<-", "g", "g<-", "h<-"]),
+        ("f(x, g(y)) <- h(v)", vec!["f<-", "g", "h"]),
+        ("f(x)[g(y)] <- v", vec!["[<-", "f", "f<-", "g"]),
+        ("x[[1]]$b[2] <- v", vec!["$", "$<-", "[<-", "[[", "[[<-"]),
+        ("x@a <- f(y) <- v", vec!["@<-", "f<-"]),
+        ("x[f(y) <- 1] <- v", vec!["[<-", "f<-"]),
+        ("x <- f(y)", vec!["f"]),
+        ("f(x = 1)", vec!["f"]),
+        ("f(x) == v", vec!["f"]),
+    ] {
+        assert_eq!(called(&functions, code), names, "{code}");
+    }
+}
