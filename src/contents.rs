@@ -6,6 +6,8 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::LazyLock;
 
+const ADDINS: &str = "inst/rstudio/addins.dcf";
+
 pub struct Contents {
     pub shiny_apps: usize,
     pub htmlwidgets: usize,
@@ -45,7 +47,8 @@ pub fn contents(root: &Path, files: &[String]) -> Contents {
         // extensionFile() in quarto takes either name. A package keeps the folder where it likes and
         // copies it to _extensions/.
         quarto_extensions: folders_with(&|name| matches!(name, "_extension.yml" | "_extension.yaml")).len(),
-        rstudio_addins: match all.get("inst/rstudio/addins.dcf") {
+        // RStudio opens the file by this name, which Windows and macOS take in any case.
+        rstudio_addins: match all.get(ADDINS).or_else(|| all.iter().find(|f| f.eq_ignore_ascii_case(ADDINS))) {
             Some(file) => crate::read(root, file).map(|text| addins(&text)),
             None => Some(0),
         },
@@ -60,13 +63,15 @@ pub fn contents(root: &Path, files: &[String]) -> Contents {
 }
 
 /// The folders under inst/ that shinyAppDir() in shiny 1.15.0 runs and that have a page to show: app.R,
-/// or server.R with ui.R or www/index.html. It takes the names in any case.
+/// or server.R with ui.R or www/index.html. It takes the names in any case. A folder with _server.yml is
+/// run by the package named there.
 fn shiny_apps(files: &[String]) -> usize {
     let installed: BTreeSet<String> = files.iter().filter(|f| f.starts_with("inst/")).map(|f| f.to_lowercase()).collect();
     let dirs: BTreeSet<&str> = installed.iter().filter_map(|f| Some(f.rsplit_once('/')?.0)).collect();
     let is_app = |dir: &&str| {
         let has = |name: &str| installed.contains(&format!("{dir}/{name}"));
-        has("app.r") || has("server.r") && (has("ui.r") || has("www/index.html"))
+        let is_whole = has("app.r") || has("server.r") && (has("ui.r") || has("www/index.html"));
+        is_whole && !has("_server.yml")
     };
     dirs.into_iter().filter(is_app).count()
 }

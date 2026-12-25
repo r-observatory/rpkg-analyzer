@@ -292,11 +292,11 @@ input it is what the release would have.
 
 | Column | Counts |
 |---|---|
-| `n_shiny_apps` | folders under `inst/`, or `inst/` itself, that shiny runs as an app: with `app.R`, or with `server.R` and either `ui.R` or `www/index.html`, in any case. An app that a function in `R/` makes is not among them |
+| `n_shiny_apps` | folders under `inst/`, or `inst/` itself, that shiny runs as an app: with `app.R`, or with `server.R` and either `ui.R` or `www/index.html`, in any case. A folder with `_server.yml`, which another package runs, is not one, and an app that a function in `R/` makes is not among them |
 | `n_htmlwidgets` | `inst/htmlwidgets/<name>.yaml` with `<name>.js` beside it. A widget without the `.yaml`, which htmlwidgets allows, cannot be told from any other script and does not count |
 | `n_rmarkdown_templates` | folders `inst/rmarkdown/templates/<name>/` with `template.yaml`, or `template.yml`, which RStudio reads too, and with `skeleton/skeleton.Rmd` |
 | `n_quarto_extensions` | folders anywhere under `inst/` with `_extension.yml` or `_extension.yaml` |
-| `n_rstudio_addins` | the different functions that `inst/rstudio/addins.dcf` names in `Binding`. Null when the file is no text |
+| `n_rstudio_addins` | the different functions that `inst/rstudio/addins.dcf` names in `Binding`. The path counts in any case, as on Windows and macOS (Rdpack has `inst/RStudio/`). Null when the file is no text |
 | `n_stan_files` | `.stan` files anywhere, included parts of models and tests among them |
 | `n_java_files` | `.jar` and `.java` files anywhere |
 | `n_python_files` | `.py` files under `inst/` |

@@ -34,6 +34,8 @@ fn a_folder_shiny_can_run() {
     // The parts of an app, a server without a page, and what is not installed.
     count(&["inst/a/server.R", "inst/b/ui.R", "inst/c/ui.R", "inst/d/server.R", "inst/e/myapp.R", "inst/f/app.Rmd"], 0);
     count(&["app.R", "R/app.R", "tests/app/app.R", "vignettes/app/app.R"], 0);
+    // As in nanonext: _server.yml names the package that runs the folder.
+    count(&["inst/a/server.R", "inst/a/www/index.html", "inst/a/_server.yml"], 0);
 }
 
 #[test]
@@ -80,6 +82,9 @@ fn an_addin_for_each_function_rstudio_can_call() {
     // RStudio keeps one for each binding, and an entry without one calls nothing.
     assert_eq!(addins(b"Name: A\nBinding: a\n\nName: B\nBinding: a\n\nName: C\n\nName: D\nBinding:\n\n# Binding: x\n"), 1);
     assert_eq!(addins(b""), 0);
+    // As in Rdpack: RStudio opens it where the system takes a name in any case.
+    let t = tree(&[("DESCRIPTION", DESC), ("inst/RStudio/addins.dcf", two)]);
+    assert_eq!(summary(&t, "release")["n_rstudio_addins"], 2);
     // Not text, so what it holds is not known.
     assert_eq!(addins(b"Name: A\nBinding: \xff\x00\n"), Value::Null);
     check("n_rstudio_addins", &["inst/addins.dcf", "rstudio/addins.dcf", "inst/rstudio/connections.dcf"], 0);
