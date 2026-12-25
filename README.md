@@ -292,7 +292,7 @@ input it is what the release would have.
 
 | Column | Counts |
 |---|---|
-| `n_shiny_apps` | folders under `inst/`, or `inst/` itself, that shiny runs as an app: with `server.R` and either `ui.R` or `www/index.html`, or with an `app.R` whose text has the word "shiny", the names and the word in any case. Other packages have an `app.R` too, such as the web services of RestRserve. An app that only calls a function of its package, and does not say shiny, is missed. A folder with `_server.yml`, which another package runs, is not one, and neither is the folder `R/` of an app. Null when an `app.R` that would decide it is no text |
+| `n_shiny_apps` | folders under `inst/`, or `inst/` itself, that shiny runs as an app: with `server.R` and either `ui.R` or `www/index.html`, or with an `app.R` whose text has the word "shiny", all of them in any case. Other packages have an `app.R` too, such as the web services of RestRserve. An app that only calls a function of its package, and does not say shiny, is missed. A folder with `_server.yml`, which another package runs, is not one, and neither is the folder `R/` of an app. Null when an `app.R` that would decide it is no text |
 | `n_htmlwidgets` | `inst/htmlwidgets/<name>.yaml` with `<name>.js` beside it. A widget without the `.yaml`, which htmlwidgets allows, cannot be told from any other script and does not count |
 | `n_rmarkdown_templates` | folders `inst/rmarkdown/templates/<name>/` with `template.yaml`, or `template.yml`, which RStudio reads too, and with `skeleton/skeleton.Rmd` |
 | `n_quarto_extensions` | folders anywhere under `inst/` with `_extension.yml` or `_extension.yaml` |
