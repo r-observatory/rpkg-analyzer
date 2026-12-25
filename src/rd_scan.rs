@@ -201,6 +201,7 @@ mod tests {
             // Verbatim text and strings hold no macro.
             (r"\samp{\eqn{5% a", r"\samp{\eqn{5"),
             (r#"\code{"\eqn{5% a"#, r#"\code{"\eqn{5"#),
+            ("\\dontrun{\\eqn{5% a}\n}", "\\dontrun{\\eqn{5\n}"),
             (r#"\code{"a" \eqn{5%} % a"#, r#"\code{"a" \eqn{5%} "#),
             // To the end of its line an R comment is one, whatever it holds.
             ("\\usage{f(x) # 5% a\n% b\n}", "\\usage{f(x) # 5% a\n\n}"),
@@ -224,6 +225,7 @@ mod tests {
             (r"\link{it's} a} b", "code", Some(r"\link{it's} a")),
             (r"\link[a:b]{it's} a} b", "code", Some(r"\link[a:b]{it's} a")),
             (r"\linkS4class[a]{it's} a} b", "code", Some(r"\linkS4class[a]{it's} a")),
+            (r#"\code{"} a} b"#, "dontrun", Some(r#"\code{"} a"#)),
             (r"\code{it's} a} b", "samp", Some(r"\code{it's} a")),
             (r"\code{it's} a} b", "item", None),
             ("a {b} c", "item", None),

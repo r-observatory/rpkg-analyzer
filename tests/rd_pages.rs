@@ -179,3 +179,15 @@ fn a_topic_is_the_same_however_its_lines_end() {
         assert_eq!(s["rd_example_pages_donttest_only"], 1, "{what}");
     }
 }
+
+#[test]
+fn dontrun_example_ratio_reads_a_page_with_its_comments() {
+    let t = tree(&[
+        ("DESCRIPTION", DESC),
+        ("man/f.Rd", "\\name{f}\n\\examples{\n\\dontrun{f(1)}\n}\n"),
+        ("man/g.Rd", "\\name{g}\n\\examples{\n% a comment\n\\dontrun{g(1)}\n}\n"),
+        ("man/h.Rd", "\\name{h}\n% \\examples{h(1)}\n"),
+    ]);
+    let ratio = summary(&t, "release")["dontrun_example_ratio"].as_f64().unwrap();
+    assert!((ratio - 1.0 / 3.0).abs() < 1e-9, "only the first page is all \\dontrun: {ratio}");
+}
