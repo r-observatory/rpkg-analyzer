@@ -1,0 +1,62 @@
+name: judge
+# Trial branch only, never merged: whose function each called name is, by R's own answer.
+on:
+  push:
+    branches: [trial-calls]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with: {persist-credentials: false, fetch-depth: 0}
+      - uses: dtolnay/rust-toolchain@stable
+      - run: |
+          cargo build --release --locked && install -D target/release/rpkg-analyzer bin/new
+          git worktree add ../before "$(cat ci/sample/before.txt)"
+          cd ../before && CARGO_TARGET_DIR=../before-target cargo build --release --locked && install ../before-target/release/rpkg-analyzer "$GITHUB_WORKSPACE/bin/old"
+      - uses: actions/upload-artifact@v7
+        with: {name: bin, path: bin}
+  judge:
+    needs: build
+    runs-on: ubuntu-latest
+    container: rocker/r2u:24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@v7
+        with: {persist-credentials: false}
+      - uses: actions/download-artifact@v8
+        with: {name: bin, path: bin}
+      - run: |
+          chmod +x bin/new; mkdir -p out
+          Rscript -e 'if (!requireNamespace("jsonlite", quietly = TRUE)) install.packages("jsonlite")'
+          Rscript ci/judge/judge.R ${{ matrix.part }} 8 800 bin/new out/part-${{ matrix.part }}.tsv
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: {name: 'judge-${{ matrix.part }}', path: out}
+  sample:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    steps:
+      - uses: actions/checkout@v7
+        with: {persist-credentials: false}
+      - uses: actions/download-artifact@v8
+        with: {name: bin, path: bin}
+      - uses: r-lib/actions/setup-r@v2
+        with: {r-version: '4.6.2'}
+      - run: |
+          chmod +x bin/old bin/new
+          python3 -I ci/sample/sample.py ${{ matrix.part }} 10 2000 "$PWD/bin/old" "$PWD/bin/new" out
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: {name: 'out-${{ matrix.part }}', path: out}
