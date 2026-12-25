@@ -1,6 +1,7 @@
 // One walk over the parsed R code of a package, for what depends on the names a function has of its
 // own: which functions the code calls by name, and the use of T and F.
 
+use crate::code_patterns::Patterns;
 use crate::external_calls::{Imports, is_syntax};
 use crate::r_call::{Argument, Call, inside, operator, text_of};
 use crate::{assigned_part, assignment, called_name, called_package, unquoted};
@@ -20,6 +21,10 @@ pub struct RCode {
     pub own: HashSet<String>,
     /// The names it assigns to somewhere else, by `<<-` or assign().
     pub made: HashSet<String>,
+    pub patterns: Patterns,
+    /// How often T and F are used as values, and whether the code gives them one at the top level.
+    logical: [i64; 2],
+    own_logical: [bool; 2],
 }
 
 /// From which byte of the file a name stands for a value, and for one that may be a function.
@@ -42,7 +47,14 @@ struct Scope<'t> {
     inner: HashMap<Cow<'t, str>, i64>,
     /// The names the functions inside it assign to by `<<-`.
     outward: Vec<&'t str>,
+    /// Where T and F are used as values in it, and how often in the functions inside it.
+    logical: Vec<(usize, usize)>,
+    inner_logical: [i64; 2],
+    is_function: bool,
 }
+
+/// The names of TRUE and FALSE that can stand for something else.
+const LOGICAL: [&str; 2] = ["T", "F"];
 
 impl<'t> Scope<'t> {
     fn bind(&mut self, name: &'t str, at: usize, may_be_function: bool) {
@@ -53,10 +65,10 @@ impl<'t> Scope<'t> {
         }
     }
 
-    /// Leaves in `inner` every call in the scope that is not of a function the scope has, and in
-    /// `outward` every name it does not have.
+    /// Leaves in `inner` and `inner_logical` every use of a name in the scope that is not one of its own,
+    /// and in `outward` every name it does not have.
     fn settle(&mut self) {
-        let Scope { bound, calls, inner, outward } = self;
+        let Scope { bound, calls, inner, outward, .. } = self;
         outward.retain(|name| match bound.get_mut(name) {
             Some(bound) => {
                 bound.function = 0;
@@ -74,14 +86,24 @@ impl<'t> Scope<'t> {
                 *inner.entry(name).or_default() += 1;
             }
         }
+        for (i, name) in LOGICAL.iter().enumerate() {
+            if self.bound.contains_key(name) {
+                self.inner_logical[i] = 0;
+            }
+        }
+        for &(i, at) in &self.logical {
+            let is_own = self.bound.get(LOGICAL[i]).is_some_and(|bound| bound.value <= at);
+            self.inner_logical[i] += i64::from(!is_own);
+        }
     }
 }
 
 /// What the walk does next.
 enum Step<'t> {
     /// Look at a part of the code. R evaluates `g(f(x)) <- v` as calls of f, `g<-` and `f<-`, so each part
-    /// goes with whether its value is taken and whether it is assigned to.
-    Look { node: Node<'t>, taken: bool, assigned: bool },
+    /// goes with whether its value is taken and whether it is assigned to. In a formula or in quoted code
+    /// a name is a `symbol`.
+    Look { node: Node<'t>, taken: bool, assigned: bool, symbol: bool },
     /// Close the innermost scope.
     Close,
 }
@@ -114,6 +136,9 @@ impl<'t> File<'t> {
             *around.inner.entry(name).or_default() += n;
         }
         around.outward.append(&mut closed.outward);
+        for (sum, n) in around.inner_logical.iter_mut().zip(closed.inner_logical) {
+            *sum += n;
+        }
     }
 }
 
@@ -122,12 +147,12 @@ impl RCode {
     /// whichever package it is of.
     pub fn add(&mut self, tree: &Tree, src: &str, package: &str, imports: &Imports, on_call: &mut dyn FnMut(&str)) {
         let mut file = File { src, scopes: vec![Scope::default()] };
-        let mut steps = vec![Step::Look { node: tree.root_node(), taken: true, assigned: false }];
+        let mut steps = vec![Step::Look { node: tree.root_node(), taken: true, assigned: false, symbol: false }];
         // The left side of the pipe whose right side comes next.
         let mut piped = None;
         let mut c = tree.walk();
         while let Some(step) = steps.pop() {
-            let Step::Look { node: n, taken, assigned } = step else {
+            let Step::Look { node: n, taken, assigned, mut symbol } = step else {
                 file.close();
                 continue;
             };
@@ -141,7 +166,7 @@ impl RCode {
             }
             match kind {
                 "function_definition" => {
-                    file.scopes.push(Scope::default());
+                    file.scopes.push(Scope { is_function: true, ..Default::default() });
                     steps.push(Step::Close);
                 }
                 "parameter" | "for_statement" => {
@@ -152,6 +177,8 @@ impl RCode {
                 }
                 "call" => {
                     let call = Call { node: n, piped: piped_in };
+                    self.patterns.see_call(call, src, file.scopes.iter().any(|scope| scope.is_function));
+                    symbol |= call.is(src, "base", &["quote", "bquote", "substitute", "expression"]);
                     if self.assign_by_name(call, &mut file) {
                         file.scopes.push(Scope::default());
                         steps.push(Step::Close);
@@ -159,18 +186,31 @@ impl RCode {
                 }
                 "binary_operator" => {
                     self.assign(n, &mut file);
+                    self.patterns.see_operator(n, src);
                     piped = n.child_by_field_name("lhs").filter(|_| operator(n) == "|>");
+                    symbol |= operator(n) == "~";
+                }
+                "unary_operator" => symbol |= operator(n) == "~",
+                "if_statement" | "while_statement" => self.patterns.see_condition(n),
+                "string" if !assigned => self.patterns.see_string(n, src),
+                "identifier" if !assigned && !symbol => {
+                    if let Some(i) = LOGICAL.iter().position(|name| *name == file.name(n)) {
+                        file.scope().logical.push((i, n.start_byte()));
+                    }
                 }
                 _ => {}
             }
             let target = assigned_part(n, assigned, src.as_bytes());
+            // In `y ~ s(x, fx = T)` the T is a value.
+            let is_value = |child: Node| child.kind() == "identifier" && kind == "argument" && n.child_by_field_name("name").is_some();
             c.reset(n);
             let mut more = c.goto_first_child();
             while more {
                 let child = c.node();
                 if child.is_named() && !is_only_a_name(kind, c.field_name(), child) {
                     let is_target = target == Some(child);
-                    steps.push(Step::Look { node: child, taken: assigned || !is_target, assigned: is_target });
+                    let symbol = symbol && !is_value(child);
+                    steps.push(Step::Look { node: child, taken: assigned || !is_target, assigned: is_target, symbol });
                 }
                 more = c.goto_next_sibling();
             }
@@ -182,6 +222,15 @@ impl RCode {
         }
         self.own.extend(top.bound.iter().filter(|(_, bound)| bound.function < NEVER).map(|(name, _)| name.to_string()));
         self.made.extend(top.outward.into_iter().map(str::to_string));
+        for (i, name) in LOGICAL.iter().enumerate() {
+            self.logical[i] += top.inner_logical[i];
+            self.own_logical[i] |= top.bound.contains_key(name);
+        }
+    }
+
+    /// How often T and F are used as values, where the code does not say what they are.
+    pub fn bare_t_f(&self) -> i64 {
+        self.logical.iter().zip(self.own_logical).map(|(n, is_own)| if is_own { 0 } else { *n }).sum()
     }
 
     /// Counts the function `name` that evaluating `n` calls.
@@ -276,6 +325,8 @@ fn is_only_a_name(parent: &str, field: Option<&str>, n: Node) -> bool {
         ("argument" | "parameter", Some("name")) | ("for_statement", Some("variable")) | ("extract_operator", Some("rhs")) => true,
         ("namespace_operator", _) => true,
         ("call", Some("function")) => matches!(n.kind(), "identifier" | "string" | "namespace_operator"),
+        // T$x and T[1] take a part of something that is not TRUE.
+        ("extract_operator", _) | ("subset" | "subset2", Some("function")) => n.kind() == "identifier",
         _ => false,
     }
 }

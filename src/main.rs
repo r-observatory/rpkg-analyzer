@@ -15,6 +15,7 @@ mod build_id;
 mod cache;
 mod citation;
 mod cli;
+mod code_patterns;
 mod exports;
 mod external_calls;
 mod help_arguments;
@@ -4005,6 +4006,18 @@ fn run() {
         "n_library_calls_in_r": in_r_code(n_library_calls),
         "n_internal_calls": in_r_code(n_internal_calls),
         "n_global_assign": in_r_code(n_global_assign),
+        "n_bare_t_f": in_r_code(r_code.bare_t_f()),
+        "n_one_to_length": in_r_code(r_code.patterns.one_to_length),
+        "n_library_in_function": in_r_code(r_code.patterns.library_in_function),
+        "n_equals_na": in_r_code(r_code.patterns.equals_na),
+        "n_class_equals": in_r_code(r_code.patterns.class_equals),
+        "n_vector_op_in_condition": in_r_code(r_code.patterns.vector_op_in_condition),
+        "n_absolute_paths": in_r_code(r_code.patterns.absolute_paths),
+        "n_download_without_mode": in_r_code(r_code.patterns.download_without_mode),
+        "n_eval_parse": in_r_code(r_code.patterns.eval_parse),
+        "n_shell_paste": in_r_code(r_code.patterns.shell_paste),
+        "n_setenv": in_r_code(r_code.patterns.setenv),
+        "n_internal_function": in_r_code(r_code.patterns.internal_function),
         "n_external_packages_called": in_r_code(ext.n_packages()),
         "n_external_calls": in_r_code(ext.n_calls()),
         "n_external_calls_unknown": in_r_code(ext.n_unknown()),
