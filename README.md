@@ -474,7 +474,8 @@ read as `tools::checkDocFiles()` reads them in R 4.6.2:
   figure, and neither does a `\usage` that such lines make too long to read.
 - Some rare forms are not read as R reads them: `f(x) -> y`; `if`, `for`, `while`, `function`,
   parentheses and braces outside a call; an empty place, as in `x[i, ]`; `pkg::f(x)`, at which R's
-  check stops; a line that begins with `;`; an `#ifdef` inside another; an `\item` from a
+  check stops; a pipe, as in `x |> f(y)`; a line that begins with `;`, and `f(x);;g(y)`; an `#ifdef`
+  inside another; a comment among the names of an `\item`, as in `\item{x, % ...`; an `\item` from a
   `\newcommand`; and a `\usage{` or `\arguments{` quoted in the text before the real one.
 
 Up to 0.5.3 `\item{lower, upper}` was one argument, methods and operators were passed over, and calls
