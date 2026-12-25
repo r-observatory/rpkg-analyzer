@@ -293,8 +293,8 @@ other encoding, or none, the bytes that are not UTF-8 are replaced, which loses 
 written in ASCII; R keeps such bytes when no encoding is given, and converts from any encoding its
 `iconv()` knows.
 
-A file that is not UTF-8 and holds a NUL byte is no text: it is UTF-16 or a binary file. Its lines
-count nowhere. Where a figure is about one file, or a few, and one of them could not be read, it is
+A file that is not UTF-8 is no text, but UTF-16 or a binary file, when it holds a NUL byte or when more
+than one byte in a hundred is another control character that text does not have. Its lines count nowhere. Where a figure is about one file, or a few, and one of them could not be read, it is
 null: `readme_prose_length`, `news_structure_quality`, `news_up_to_date`, `license_file_completeness`,
 `cxx_standard_required`, `nonportable_compiler_flags`, `compiled_external_lib_exposure`,
 `configure_loc` in `install_time_side_effect_surface`, `ci_matrix_breadth`, `n_exports`, and, when no

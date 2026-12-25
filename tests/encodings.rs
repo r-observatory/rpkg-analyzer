@@ -219,6 +219,13 @@ fn a_binary_file_without_a_nul_is_no_text_either() {
 }
 
 #[test]
+fn a_stray_control_character_costs_no_r_file() {
+    let code = [b"# \xe9 \x01\n".as_slice(), &b"f <- function(x) x + 1\n".repeat(20)].concat();
+    let t = tree_bytes(&[("DESCRIPTION", DESC.as_bytes()), ("R/a.R", &code)]);
+    assert_eq!(summary(&t, "release")["loc_r"], json!(21));
+}
+
+#[test]
 fn a_nul_in_text_that_is_utf_8_changes_nothing() {
     let t = tree_bytes(&[("DESCRIPTION", DESC.as_bytes()), ("R/a.R", b"f <- function() 1 # \0\ng <- function() f()\n")]);
     let s = summary(&t, "release");

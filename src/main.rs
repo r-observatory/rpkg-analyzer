@@ -151,8 +151,7 @@ fn read(root: &Path, rel: &str) -> Option<String> {
     text_of(root, rel, std::fs::read(root.join(rel)).ok()?)
 }
 
-/// The text of the file `rel`, whose bytes these are. Bytes with a NUL that are not UTF-8 are no text:
-/// they are UTF-16 or a binary file.
+/// The text of the file `rel`, whose bytes these are. None when they are no text.
 ///
 /// Other bytes that are not UTF-8 are read by the Encoding in DESCRIPTION, an Rd file's first by its
 /// own \encoding{}, as R does (.install_package_code_files(), .read_description() and parse_Rd() in
@@ -164,7 +163,7 @@ fn text_of(root: &Path, rel: &str, bytes: Vec<u8>) -> Option<String> {
         Ok(text) => return Some(text),
         Err(e) => e.into_bytes(),
     };
-    if bytes.contains(&0) {
+    if is_binary(&bytes) {
         return None;
     }
     let own = file_ext(rel).eq_ignore_ascii_case("rd").then(|| rd_encoding(&bytes)).flatten();
@@ -174,6 +173,13 @@ fn text_of(root: &Path, rel: &str, bytes: Vec<u8>) -> Option<String> {
     } else {
         String::from_utf8_lossy(&bytes).into_owned()
     })
+}
+
+/// Whether bytes that are not UTF-8 are UTF-16 or a binary file: one of them is NUL, or more than one in
+/// a hundred is another control character that text does not have. A stray one costs no file.
+fn is_binary(bytes: &[u8]) -> bool {
+    let control = bytes.iter().filter(|b| matches!(b, 0x01..=0x08 | 0x0e..=0x19 | 0x1b..=0x1f)).count();
+    bytes.contains(&0) || control * 100 > bytes.len()
 }
 
 /// Whether iconv() knows Latin-1 or Windows-1252 by this name.
