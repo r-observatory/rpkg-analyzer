@@ -49,15 +49,36 @@ impl<'t> Call<'t> {
             && called_package(&self.node, src.as_bytes()).is_none_or(|p| p == package)
     }
 
-    /// The values the call gives, each with its name.
+    /// The arguments the call gives, each with its name and value. One may be empty, as the second in
+    /// f(x, , y).
     pub fn given(&self, src: &'t str) -> Vec<(Option<&'t str>, Option<Node<'t>>)> {
-        let mut given: Vec<_> = self.piped.map(|n| (None, Some(n))).into_iter().collect();
+        let mut given = Vec::new();
         if let Some(arguments) = self.node.child_by_field_name("arguments") {
             let mut c = arguments.walk();
-            given.extend(arguments.children_by_field_name("argument", &mut c).map(|a| {
-                let name = a.child_by_field_name("name").map(|n| crate::unquoted(&src[n.byte_range()]));
-                (name, a.child_by_field_name("value"))
-            }));
+            let mut is_empty = true;
+            for part in arguments.children(&mut c) {
+                match part.kind() {
+                    "argument" => {
+                        let name = part.child_by_field_name("name").map(|n| crate::unquoted(&src[n.byte_range()]));
+                        given.push((name, part.child_by_field_name("value")));
+                        is_empty = false;
+                    }
+                    "comma" => {
+                        if is_empty {
+                            given.push((None, None));
+                        }
+                        is_empty = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // x |> f(y = _) has x where the _ is.
+        if let Some(piped) = self.piped {
+            match given.iter_mut().find(|(_, value)| value.is_some_and(|n| &src[n.byte_range()] == "_")) {
+                Some(place) => place.1 = Some(piped),
+                None => given.insert(0, (None, Some(piped))),
+            }
         }
         given
     }

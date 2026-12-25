@@ -149,8 +149,13 @@ fn a_download_without_a_mode() {
         ("download.file(x, \"y\", mode = \"wb\"); download.file(x, \"y\", mode = \"w\"); download.file(x, \"y\", mo = \"wb\")", 0),
         // The fifth argument is the mode, or the first after four that are named.
         ("download.file(x, \"y\", \"auto\", TRUE, \"wb\"); download.file(x, \"y\", quiet = TRUE, \"auto\", \"wb\")", 0),
+        // An argument that is left empty has its place.
+        ("download.file(x, \"y\", , TRUE, \"wb\"); download.file(x, \"y\", , , \"wb\")", 0),
+        ("download.file(x, \"y\", , \"wb\"); download.file(x, \"y\", , TRUE, )", 2),
         // It may be in the dots.
         ("function(...) download.file(x, \"y\", ...)", 0),
+        // R 4.2.0 has a name for the place of what is piped.
+        ("x |> download.file(url = _, \"y\"); \"wb\" |> download.file(x, \"y\", mode = _)", 1),
         ("function(...) download.file(x, \"y\", mode = \"wb\", ...)", 0),
         ("curl::curl_download(x, \"y\"); other::download.file(x, \"y\"); g(download.file); \"download.file(x)\"", 0),
     ]);
@@ -165,6 +170,13 @@ fn text_that_is_run_as_code() {
         ("eval(envir = x, parse(text = x)); eval((parse(t = x)))", 2),
         ("eval(parse(text = x)[[1]]); eval(parse(text = x)[1])", 2),
         ("parse(text = x) |> eval()", 1),
+        ("parse(text = x) |> eval(expr = _); x |> parse(text = _) |> eval(); eval(x |> parse(text = _))", 3),
+        ("parse(text = x) |> eval(envir = _)", 0),
+        ("eval(parse(, , x))", 1),
+        ("eval(parse(, x)); eval(parse(text = )); eval(, parse(text = x))", 0),
+        // Whether text is among them is not known.
+        ("function(...) eval(parse(...))", 0),
+        ("function(...) eval(parse(text = x, ...))", 1),
         ("eval(parse(x)); eval(parse(file = x)); eval(x); parse(text = x); eval(quote(parse(text = x)))", 0),
         ("evalq(parse(text = x)); other::eval(parse(text = x)); \"eval(parse(text = x))\"", 0),
     ]);
@@ -180,6 +192,10 @@ fn a_shell_command_put_together_from_text() {
         // The shell reads the arguments of system2() as it reads the command.
         ("system2(paste0(x, \"/bin/a\")); system2(\"ls\", paste(\"-l\", x)); system2(\"ls\", args = sprintf(\"%s\", x))", 3),
         ("system2(paste0(x, \"/bin/a\"), paste(\"-l\", x))", 1),
+        ("system2(\"a\", , paste(x)); system(, paste(x))", 0),
+        ("system2(, paste(x))", 1),
+        ("paste(\"a\") |> system(command = _); paste(\"a\") |> system2(\"ls\", args = _)", 2),
+        ("paste(\"a\") |> system2(\"ls\", stdout = _)", 0),
         ("system(\"ls\"); system(x); system(shQuote(x)); system2(\"ls\", x, stdout = paste0(x, \".txt\"))", 0),
         ("system.file(paste(x)); sys::exec_wait(paste(x)); other::system(paste(x)); system(other::paste(x))", 0),
         ("\"system(paste(x))\" # system(paste(x))", 0),
