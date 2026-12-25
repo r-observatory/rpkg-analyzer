@@ -286,13 +286,13 @@ names), `datasets` (object names from `data/datalist` or file stems),
 `num_vignettes`, `num_demos`, `files_r`, `files_src`, `files_tests`,
 `files_inst` (`inst/include` only), `files_vignettes`.
 
-What a package ships besides functions is counted from the names of its files, by the rule of the tool
-that looks for them. A figure says that the files are there, and not what the package is for. On `git`
+What a package ships besides functions is counted from the names of its files, and for apps and addins
+from what is in them too, by the rule of the tool that looks for them. A figure says that the files are there, and not what the package is for. On `git`
 input it is what the release would have.
 
 | Column | Counts |
 |---|---|
-| `n_shiny_apps` | folders under `inst/`, or `inst/` itself, that shiny runs as an app: with `app.R`, or with `server.R` and either `ui.R` or `www/index.html`, in any case. A folder with `_server.yml`, which another package runs, is not one, and an app that a function in `R/` makes is not among them |
+| `n_shiny_apps` | folders under `inst/`, or `inst/` itself, that shiny runs as an app: with `server.R` and either `ui.R` or `www/index.html`, or with an `app.R` whose text has the word "shiny", the names and the word in any case. Other packages have an `app.R` too, such as the web services of RestRserve. An app that only calls a function of its package, and does not say shiny, is missed. A folder with `_server.yml`, which another package runs, is not one, and neither is the folder `R/` of an app. Null when an `app.R` that would decide it is no text |
 | `n_htmlwidgets` | `inst/htmlwidgets/<name>.yaml` with `<name>.js` beside it. A widget without the `.yaml`, which htmlwidgets allows, cannot be told from any other script and does not count |
 | `n_rmarkdown_templates` | folders `inst/rmarkdown/templates/<name>/` with `template.yaml`, or `template.yml`, which RStudio reads too, and with `skeleton/skeleton.Rmd` |
 | `n_quarto_extensions` | folders anywhere under `inst/` with `_extension.yml` or `_extension.yaml` |
@@ -493,34 +493,59 @@ Whose a function is follows R's own search, in this order:
 
 1. `pkg::f()` and `pkg:::f()` are of `pkg`. `own::f()` is no external call.
 2. A name that is an argument of a function around the call, or a variable of one, is left out. A
-   variable counts from where it is assigned (`names <- names(x)` calls the `names` of base), and one
-   that is plainly no function, such as `n <- NULL`, does not count, since R passes over it.
+   variable counts from where it gets its value: `names <- names(x)` calls the `names` of base, and
+   `for (t in x)` hides `t` in the loop and after it. A default finds what the body defines. A variable
+   that is plainly no function does not count, since R passes over it: a constant, a formula, `x[1]`, the
+   result of arithmetic, a comparison or logic, and what `c()`, `list()`, `paste()`, `paste0()`,
+   `data.frame()`, `matrix()`, `character()`, `numeric()`, `logical()`, `integer()`, `vector()` or
+   `new.env()` gives. The variable of a loop is none where the loop runs over constants, `1:n`,
+   `seq_len()` or `seq_along()`. The methods in `setRefClass(methods = list(...))` find each other. Those
+   added later by `A$methods()`, and those of the class it extends, are not followed.
 3. The package's own functions are left out: what the top level of the code assigns, also inside an
    `if`, by `assign()` or by `setGeneric()`. So is a name that `export()` lists and nothing defines,
    such as a function in `R/sysdata.rda`, unless a package that is imported whole may have it.
-4. `importFrom()` and `importMethodsFrom()` in NAMESPACE. `importFrom(a, new = old)` counts as `old`.
-   One of R's own packages in `import()` comes here too, since what it exports is known.
+   `setMethod("nrow", ...)` makes a generic of that name in the package too, but calls of `nrow` still
+   count as calls of base.
+4. What NAMESPACE imports. R keeps the last import of a name, so they are looked at from the last to the
+   first, and `importMethodsFrom()` counts as the last of all, as in R. `importFrom(a, new = old)` counts
+   as `old`. What one of R's own packages in `import()` exports is known, so its functions are found here.
+   A name in `except` is not imported. `importMethodsFrom()` of a primitive function, such as `[`, `+` or
+   `length`, imports methods and no function, so the calls stay those of base.
 5. base.
 6. What the code assigns by `<<-`, or by `assign()` to another place, is left out.
 7. The packages R attaches: those of its own that Depends names, then stats, graphics, grDevices,
    utils, datasets and methods.
 
+NAMESPACE is read as R 4.6.2 on 64-bit Linux reads it. An import under an `if` counts only if that R makes
+it: `if (getRversion() < "4.3.0") importFrom(S7, "@")` imports nothing. The conditions that are decided ask
+for the version of R (`getRversion()`, `packageVersion("base")`, `R.version$major`, `R.version.string`) or
+the system (`.Platform$OS.type`, `Sys.info()[["sysname"]]`, `tools:::.OStype()`,
+`.Machine$sizeof.pointer`), alone or with `!`, `&&`, `||` and brackets. Where another one decides, the
+imports of both branches count. This is so for the calls only: `import_from`, `imports_whole` and the other
+columns from NAMESPACE count every directive.
+
 The calls that are left are counted under a null `package`, for one of two `reasons`:
 
 - `not_found`: the name is in none of these lists. It may be of a package that is imported whole, that
   Depends names or that `library()` attaches, or be made by the package in a way the code does not show,
-  such as a method of a reference class or a function of an Rcpp module.
-- `may_be_masked`: step 7 has the name, but NAMESPACE imports a package whole, or Depends names one, that
-  is not one of R's own. R looks there first, and what such a package exports is not known here.
-  `could_be` gives the package of step 7 for each of these names.
+  such as an inherited method of a reference class or a function of an Rcpp module.
+- `may_be_masked`: the name is found, but R looks before that in a package that is not one of its own and
+  is imported whole, and what such a package exports is not known here. This is so for a name of step 4
+  when the package is imported later, and for a name of step 7 also when Depends names such a package.
+  `could_be` gives the package where each of these names was found.
 
 ```json
 {"rec":"external_call","package":null,"calls":4,"functions":{"head":1,"mutate":1,"sd":2},"reasons":{"may_be_masked":3,"not_found":1},"could_be":{"head":"utils","sd":"stats"}}
 ```
 
-A name of base always counts as base, although an import can mask it. A package that `library()` attaches
-while the code runs is not taken into account. Code in a formula or in `quote()` counts like any other,
-so `y ~ s(x)` calls `s`.
+A name of base counts as base, although a package that is imported whole can mask it. The exception are the
+functions base has only since R 4.0.0 or later, such as `%||%` (4.4.0), `%notin%` (4.6.0), `deparse1` and
+`plot` (4.0.0, before that in graphics). Other packages had some of them for years, so where step 7 would
+be uncertain they are too, and `could_be` says base. They are the functions R's NEWS calls new in base, in
+`src/r_base.txt`.
+
+A package that `library()` attaches while the code runs is not taken into account. Code in a formula or in
+`quote()` counts like any other, so `y ~ s(x)` calls `s`.
 
 R's syntax does not count: `if`, `for`, `while`, `repeat`, `function`, `return`, `break`, `next`, `{`,
 `(` and the assignments. Nor do base's operators for arithmetic, comparison and logic, `:`, `~`, `::`,
@@ -530,7 +555,7 @@ as functions of base, and every operator that is imported by name from another p
 The names of R's own packages are those of R 4.6.2, for whatever version of R a package was written:
 every function in base, and every function the others export, with those that only Windows or only Unix
 has. A function R has dropped since, such as `.readRDS()`, is `not_found`. They are in
-`src/r_functions.txt`, which `ci/r-functions.R` writes.
+`src/r_functions.txt`. `ci/r-functions.R` writes both lists.
 
 In the summary:
 
@@ -565,7 +590,8 @@ and none of its files could be opened, and 0 when there is none of it.
 
 A function is meant by its name, alone or as `pkg::name` with the package it is of. One of that name the
 package defines itself counts too. `x |> f()` is read as `f(x)`, and brackets around a value make no
-difference.
+difference. An argument is found by its name, the beginning of it or its place, where one that is left empty
+has its place too, and `x |> f(y = _)` is read as `f(y = x)`.
 
 | Column | Counts | Does not count |
 |---|---|---|
@@ -577,7 +603,7 @@ difference.
 | `n_vector_op_in_condition` | each `&` and `\|` in the condition of an `if` or `while`, also under `!`, `&&` and `\|\|` | one inside a call, a subset or a comparison, as in `if (any(a & b))` |
 | `n_absolute_paths` | strings that begin with `/home/`, `/root/`, `/Users/`, `/Volumes/`, `/mnt/` or a drive such as `C:\` or `C:/`, and go on with a name | those that every computer has, such as `/usr/bin`, `/etc`, `/tmp` and `/dev/null`; `C:/` alone; URLs; `~/x` |
 | `n_download_without_mode` | `download.file()` without `mode`, whether by name or in the fifth place | a call that passes on `...`, which may hold it |
-| `n_eval_parse` | `eval(parse(text = x))`, also as `eval(parse(text = x)[[1]])` | `eval(parse(file))`; text that is parsed first and evaluated later |
+| `n_eval_parse` | `eval(parse(text = x))`, also as `eval(parse(text = x)[[1]])` | `eval(parse(file))`; `eval(parse(...))`, since the `...` need not hold text; text that is parsed first and evaluated later |
 | `n_shell_paste` | `system()` and `shell()` whose command, and `system2()` whose command or `args`, is a call of `paste()`, `paste0()`, `sprintf()` or `glue()` | a command that was put together before, in a variable |
 | `n_setenv` | `Sys.setenv()` with an argument | `Sys.setenv()` |
 | `n_internal_function` | calls of `.Internal()` | the word in a comment or string, which `n_internal_calls` counts |
