@@ -36,6 +36,8 @@ struct Bound {
 }
 
 const NEVER: usize = usize::MAX;
+/// After everything in a file.
+const LAST: usize = NEVER - 1;
 
 /// The names of one function, or of the top level of a file, and what waits for them to be known.
 #[derive(Default)]
@@ -52,6 +54,9 @@ struct Scope<'t> {
     logical: Vec<(usize, usize)>,
     inner_logical: [i64; 2],
     is_function: bool,
+    /// Where the arguments of the function end. What a default calls is looked up when the function has
+    /// begun, and may be what its body defines.
+    defaults_end: usize,
 }
 
 /// The names of TRUE and FALSE that can stand for something else.
@@ -69,7 +74,7 @@ impl<'t> Scope<'t> {
     /// Leaves in `inner` and `inner_logical` every use of a name in the scope that is not one of its own,
     /// and in `outward` every name it does not have.
     fn settle(&mut self) {
-        let Scope { bound, calls, inner, outward, .. } = self;
+        let Scope { bound, calls, inner, outward, defaults_end, .. } = self;
         outward.retain(|name| match bound.get_mut(name) {
             Some(bound) => {
                 bound.function = 0;
@@ -83,6 +88,7 @@ impl<'t> Scope<'t> {
             }
         }
         for (name, at) in calls.drain(..) {
+            let at = if at < *defaults_end { LAST } else { at };
             if bound.get(&*name).is_none_or(|bound| bound.function > at) {
                 *inner.entry(name).or_default() += 1;
             }
@@ -154,6 +160,8 @@ impl RCode {
         let mut steps = vec![Step::Look { node: tree.root_node(), taken: true, assigned: false, symbol: false }];
         // The left side of the pipe whose right side comes next.
         let mut piped = None;
+        // The lists of methods in the calls of setRefClass() around.
+        let mut methods = Vec::new();
         let mut c = tree.walk();
         let imports_syntax = imports.have_syntax();
         while let Some(step) = steps.pop() {
@@ -174,14 +182,20 @@ impl RCode {
             }
             match kind {
                 "function_definition" => {
-                    file.scopes.push(Scope { is_function: true, ..Default::default() });
+                    let defaults_end = n.child_by_field_name("parameters").map_or(0, |parameters| parameters.end_byte());
+                    file.scopes.push(Scope { is_function: true, defaults_end, ..Default::default() });
                     file.functions += 1;
                     steps.push(Step::Close);
                 }
-                "parameter" | "for_statement" => {
-                    let variable = n.child_by_field_name(if kind == "parameter" { "name" } else { "variable" });
-                    if let Some(name) = variable.map(|v| file.name(v)) {
+                "parameter" => {
+                    if let Some(name) = n.child_by_field_name("name").map(|v| file.name(v)) {
                         file.scope().bind(name, 0, true);
+                    }
+                }
+                "for_statement" => {
+                    if let (Some(variable), Some(sequence)) = (n.child_by_field_name("variable"), n.child_by_field_name("sequence")) {
+                        let name = file.name(variable);
+                        file.scope().bind(name, sequence.end_byte(), may_hold_function(sequence, src));
                     }
                 }
                 "call" => {
@@ -191,6 +205,19 @@ impl RCode {
                     if self.assign_by_name(call, &mut file) {
                         file.scopes.push(Scope::default());
                         steps.push(Step::Close);
+                    } else if let Some(i) = methods.iter().position(|list| *list == n) {
+                        methods.swap_remove(i);
+                        // The functions in the list find each other. What is called to make it does not.
+                        let mut class = Scope::default();
+                        call.given(src).into_iter().filter_map(|(name, _)| name).for_each(|name| class.bind(name, LAST, true));
+                        file.scopes.push(class);
+                        steps.push(Step::Close);
+                    }
+                    if call.is(src, "methods", &["setRefClass"]) {
+                        let place = ["Class", "fields", "contains", "methods", "where", "inheritPackage"];
+                        if let Argument::Given(given) = call.argument(src, &place, "methods") {
+                            methods.extend(Call::of(given).filter(|list| list.is(src, "base", &["list"])).map(|list| list.node));
+                        }
                     }
                 }
                 "binary_operator" => {
@@ -272,7 +299,7 @@ impl RCode {
         let Some((target, value)) = assignment(n, bytes) else { return };
         // names(x[1]) <- v gives x another value. f(x) <- v can leave it a function and x[1] <- v cannot.
         let mut variable = target;
-        let mut may_be_function = may_be_function(value, bytes);
+        let mut may_be_function = may_be_function(value, file.src);
         while let Some(part) = assigned_part(variable, true, bytes) {
             may_be_function = (variable == target || may_be_function) && matches!(variable.kind(), "call" | "arguments" | "argument");
             variable = part;
@@ -317,7 +344,7 @@ impl RCode {
         };
         let value = |name| call.argument(src, place, name);
         let Some(name) = text_of(value("x"), src) else { return false };
-        let may_be_function = !matches!(value("value"), Argument::Given(n) if !may_be_function(n, src.as_bytes()));
+        let may_be_function = !matches!(value("value"), Argument::Given(n) if !may_be_function(n, src));
         let is_here = ["pos", "envir", "assign.env"].iter().all(|place| value(place) == Argument::Missing);
         if is_here {
             file.scope().bind(name, call.node.end_byte(), may_be_function);
@@ -339,19 +366,50 @@ fn is_only_a_name(parent: &str, field: Option<&str>, n: Node) -> bool {
     }
 }
 
+/// What these functions give is no function.
+const GIVE_NO_FUNCTION: [&str; 12] = [
+    "c", "list", "paste", "paste0", "data.frame", "matrix", "character", "numeric", "logical", "integer", "vector", "new.env",
+];
+
 /// Whether what `n` gives may be a function. False only where the code shows that it is none: a constant,
-/// a formula, a part taken with `[`, and what arithmetic, a comparison or logic makes.
-fn may_be_function(n: Node, bytes: &[u8]) -> bool {
+/// a formula, a part taken with `[`, what arithmetic, a comparison or logic makes, and what a function
+/// gives that never gives one.
+fn may_be_function(n: Node, src: &str) -> bool {
     let mut n = inside(n);
     // The value of a <- b <- 1 is the last one. A chain is looked along from each of its assignments, so
     // only so far.
     for _ in 0..100 {
-        let Some((_, value)) = assignment(n, bytes) else { break };
+        let Some((_, value)) = assignment(n, src.as_bytes()) else { break };
         n = inside(value);
+    }
+    if let Some(call) = Call::of(n) {
+        return !call.is(src, "base", &GIVE_NO_FUNCTION);
     }
     match n.kind() {
         "true" | "false" | "null" | "na" | "inf" | "nan" | "integer" | "float" | "complex" | "string" | "subset" => false,
         "unary_operator" | "binary_operator" => !is_syntax(operator(n)),
         _ => true,
     }
+}
+
+/// Whether a loop over what `n` gives may give its variable a function.
+fn may_hold_function(n: Node, src: &str) -> bool {
+    let mut parts = vec![n];
+    while let Some(n) = parts.pop() {
+        let n = inside(n);
+        match Call::of(n) {
+            Some(call) if call.is(src, "base", &["c", "list"]) => {
+                let values = call.given(src).into_iter().filter_map(|(_, value)| value);
+                let first = parts.len();
+                parts.extend(values);
+                if parts[first..].iter().any(|value| may_be_function(*value, src)) {
+                    return true;
+                }
+            }
+            Some(call) if call.is(src, "base", &["seq_len", "seq_along"]) => {}
+            _ if n.kind() == "subset" || may_be_function(n, src) => return true,
+            _ => {}
+        }
+    }
+    false
 }

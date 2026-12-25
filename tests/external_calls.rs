@@ -115,6 +115,13 @@ fn a_name_the_function_itself_has_is_left_out() {
         // A function defined before the variable is called after it.
         "{ g <- function() sd(x); sd <- make(x); g() }",
         "{ sd <- NULL; g <- function() sd <<- make(x); g(); sd(x) }",
+        "{ for (sd in x) y; sd(x) }",
+        "{ for (sd in x[1:2]) sd(x) }",
+        "{ for (sd in list(1, make)) sd(x) }",
+        "{ sd <- x |> make(); sd(x) }",
+        // A default is evaluated when the function has begun.
+        "function(x, y = sd(x)) { sd <- function(z) z; y }",
+        "function(x, y = sd(x)) { sd <- make(x); y }",
         // One it uses in calling itself.
         "{ sd <- function(n) if (n > 0) sd(n - 1) }",
         "{ `sd<-` <- function(x, value) x; sd(x) <- 1 }",
@@ -136,6 +143,30 @@ fn a_name_the_function_does_not_have_is_counted() {
         "{ sd <- -x + 1; sd(x) }",
         "{ sd <- y[1]; sd(x) }",
         "{ sd[1] <- y; sd(x) }",
+        // Not even what these functions give is one.
+        "{ sd <- c(x, y); sd(x) }",
+        "{ sd <- list(x); sd(x) }",
+        "{ sd <- list(); sd$a <- 1; sd(x) }",
+        "{ sd <- paste(x); sd(x) }",
+        "{ sd <- (x |> base::paste0(y)); sd(x) }",
+        "{ sd <- data.frame(x); sd(x) }",
+        "{ sd <- matrix(x, 2); sd(x) }",
+        "{ sd <- y <- character(3); sd(x) }",
+        "{ sd <- numeric(3); sd(x) }",
+        "{ sd <- logical(3); sd(x) }",
+        "{ sd <- integer(3); sd(x) }",
+        "{ sd <- vector('list', 3); sd(x) }",
+        "{ sd <- new.env(); sd(x) }",
+        // A loop gives its variable a value when it begins, and here one that is no function.
+        "{ sd(x); for (sd in x) y }",
+        "for (sd in sd(x)) y",
+        "{ for (sd in 1:3) y; sd(x) }",
+        "for (sd in seq_len(3)) sd(x)",
+        "for (sd in seq_along(x)) sd(x)",
+        "for (sd in c(1, 2)) sd(x)",
+        "for (sd in c('a', c('b'))) sd(x)",
+        "for (sd in list(1, 'a')) sd(x)",
+        "function(x, y = sd(x)) { sd <- 1; y }",
         // One of another function.
         "{ function(sd) 1; sd(x) }",
         "{ g <- function() { sd <- make(x) }; sd(x) }",
@@ -145,6 +176,8 @@ fn a_name_the_function_does_not_have_is_counted() {
         let called = called("", code);
         assert!(called.contains(&"stats sd".to_string()), "{code}: {called:?}");
     }
+    // What c() gives is no function, and what it holds may be.
+    assert_eq!(called("", "for (sd in c(make, 1)) sd(x)"), ["base c"]);
     // The name of the argument is no call, and the function's replacement is another function.
     assert_eq!(called("", "{ sd <- make(x); sd(x) <- 1 }"), ["? make", "? sd<-"]);
 }
@@ -166,12 +199,37 @@ fn what_the_code_defines_at_the_top_level_is_its_own() {
         let all = names("", &format!("{r}f <- function(x) own(x)\n"));
         assert!(all.iter().all(|name| !name.ends_with("own")), "{r}: {all:?}");
     }
+    // Neither a variable of the package that is no function nor that of a loop hides one.
+    let values = "t <- c(1, 2)\nsd <- data.frame(a = 1)\nfor (nchar in 1:3) print(nchar)\n";
+    assert_eq!(
+        names("", &format!("{values}f <- function(x) t(sd(nchar(x)))\n")),
+        ["base c", "base data.frame", "base nchar", "base print", "base t", "stats sd"]
+    );
     // What local() makes stays there, and a value is no function.
     assert_eq!(names("", "local({\n  own <- function(x) x\n  own(1)\n})\nf <- function(x) own(x)\n"), ["base local", "? own"]);
     assert_eq!(names("", "own <- NULL\nf <- function(x) own(x)\n"), ["? own"]);
     // An export that is defined nowhere in the code, such as one from R/sysdata.rda.
     assert_eq!(names("export(own)\n", "f <- function(x) own(x)\n"), NONE);
     assert_eq!(names("export(own)\nimport(a)\n", "f <- function(x) own(x)\n"), ["? own"]);
+}
+
+#[test]
+fn a_method_of_a_reference_class_is_the_own_of_its_class() {
+    let class = |methods: &str| format!("A <- setRefClass(\"A\", fields = list(x = \"numeric\"), {methods})\n");
+    let own = class("methods = list(save = function(f) 1, `load` = function() helper(), plot = function() { save(\"a\"); sapply(x, function(i) load()) })");
+    assert_eq!(names("", &own), ["base list", "base sapply", "methods setRefClass", "? helper"]);
+    // They are the class's alone.
+    let other = "f <- function() save(\"a\")\n";
+    assert_eq!(names("", &format!("{own}{other}")), ["base list", "base sapply", "base save", "methods setRefClass", "? helper"]);
+    let calls = |code: &str| names("", code).into_iter().filter(|name| name.ends_with("save")).collect::<Vec<_>>();
+    // What is called to make the list is called outside of it.
+    assert_eq!(calls(&class("methods = list(save = function(f) 1, a = save(1))")), ["base save"]);
+    assert_eq!(calls(&class("contains = save(1), methods = list(save = function(f) 1)")), ["base save"]);
+    // By its place too, and after the pipe.
+    assert_eq!(calls("setRefClass(\"A\", list(), character(), list(save = function() 1, a = function() save()))\n"), NONE);
+    assert_eq!(calls("\"A\" |> methods::setRefClass(methods = list(save = function() 1, a = function() save()))\n"), NONE);
+    // A list for something else.
+    assert_eq!(calls("g(methods = list(save = function() 1, a = function() save()))\n"), ["base save"]);
 }
 
 #[test]
