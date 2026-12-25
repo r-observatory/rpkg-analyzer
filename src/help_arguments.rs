@@ -7,10 +7,10 @@ use std::collections::BTreeSet;
 use std::sync::LazyLock;
 use tree_sitter::{Node, Parser};
 
-/// How many arguments \usage shows, and how many of them \arguments does not describe. None when
-/// it shows none. `...` does not count.
+/// How many arguments \usage shows, and how many of them \arguments does not describe, in the text
+/// of a page without comments. None when \usage shows none. `...` does not count.
 pub fn shown_and_missing(rd: &str, r: &mut Parser) -> Option<(usize, usize)> {
-    let rd = on_unix(&crate::strip_rd_comments(rd));
+    let rd = on_unix(rd);
     let shown = shown(section(&rd, "usage")?, r);
     let described = section(&rd, "arguments").map(described).unwrap_or_default();
     (!shown.is_empty()).then(|| (shown.len(), shown.difference(&described).count()))

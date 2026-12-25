@@ -50,7 +50,7 @@ fn trim_blank_lines(lines: &[&str]) -> String {
 }
 
 /// Line ends made \n, and a leading byte order mark dropped, as R's readers drop it.
-fn normalize_newlines(text: &str) -> String {
+pub fn normalize_newlines(text: &str) -> String {
     text.strip_prefix('\u{feff}').unwrap_or(text).replace("\r\n", "\n").replace('\r', "\n")
 }
 

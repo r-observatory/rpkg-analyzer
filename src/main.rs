@@ -955,6 +955,14 @@ fn readme_file(files: &[String]) -> Option<&str> {
         .map(String::as_str)
 }
 
+/// Whether \dontrun or \donttest holds all of a page's examples.
+fn examples_are_wrapped(rd: &str) -> bool {
+    let Some((content, _)) = rd_first_block(rd, "examples") else { return false };
+    let body = content.trim();
+    let Some(open) = regex!(r"^\\don(trun|ttest)\s*\{").find(body) else { return false };
+    rd_brace_content(body, open.end()).is_some_and(|(_, end)| body[end + 1..].trim().is_empty())
+}
+
 fn metrics_docs(
     _desc: &BTreeMap<String, String>,
     root: &Path,
@@ -963,126 +971,56 @@ fn metrics_docs(
     news_file: Option<&str>,
 ) -> Docs {
     let rd_files = rd_pages::rd_page_files(files);
-    let n_rd = rd_files.len();
+    let exports_filtered: Vec<&str> =
+        exports.iter().map(String::as_str).filter(|e| !e.starts_with("pattern:")).collect();
+    let exports_set: std::collections::HashSet<&str> = exports_filtered.iter().copied().collect();
 
-    let exports_filtered: Vec<&String> =
-        exports.iter().filter(|e| !e.starts_with("pattern:")).collect();
-
-    let uncommented = |f: &str| strip_rd_comments(&read(root, f).unwrap_or_default());
-
-    // Symbols declared per Rd file (\name + \alias).
-    let mut rd_syms: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    // Every \name and \alias of the help pages.
+    let mut documented = std::collections::HashSet::new();
+    let (mut n_examples, mut n_wrapped, mut n_references) = (0, 0, 0);
+    // The pages that document an export, those of them with a \value, and the share of the
+    // arguments each shows that it does not describe.
+    let (mut n_exported, mut n_value) = (0, 0);
+    let mut undocumented: Vec<f64> = Vec::new();
+    let mut r = r_parser();
     for f in &rd_files {
-        let text = uncommented(f);
-        let mut syms = rd_pages::names_in(&text, "name");
-        syms.extend(rd_pages::names_in(&text, "alias"));
-        rd_syms.insert(f, syms);
+        let text = read(root, f).unwrap_or_default();
+        // dontrun_example_ratio reads a page with its comments.
+        if rd_has_block(&text, "examples") {
+            n_examples += 1;
+            n_wrapped += usize::from(examples_are_wrapped(&text));
+        }
+        let text = strip_rd_comments(&news::normalize_newlines(&text));
+        n_references += usize::from(rd_has_block(&text, "references"));
+        let mut names = rd_pages::names_in(&text, "name");
+        names.extend(rd_pages::names_in(&text, "alias"));
+        if names.iter().any(|name| exports_set.contains(name.as_str())) {
+            n_exported += 1;
+            n_value += usize::from(rd_has_block(&text, "value"));
+            undocumented.extend(
+                help_arguments::shown_and_missing(&text, &mut r).map(|(shown, missing)| missing as f64 / shown as f64),
+            );
+        }
+        documented.extend(names);
     }
-
-    // Rd files that document at least one exported symbol.
-    let exports_set: std::collections::HashSet<&str> =
-        exports_filtered.iter().map(|s| s.as_str()).collect();
-    let ex_fn_rd: Vec<&str> = rd_files
-        .iter()
-        .filter(|f| {
-            !exports_set.is_empty()
-                && rd_syms
-                    .get(*f)
-                    .map(|v| v.iter().any(|s| exports_set.contains(s.as_str())))
-                    .unwrap_or(false)
-        })
-        .cloned()
-        .collect();
+    let share = |n: usize, of: usize| (of > 0).then(|| n as f64 / of as f64);
 
     // ---- 1. dontrun_example_ratio -------------------------------------------
-    let dontrun_example_ratio = {
-        let rd_ex: Vec<&str> = rd_files
-            .iter()
-            .filter(|f| rd_has_block(&read(root, f).unwrap_or_default(), "examples"))
-            .cloned()
-            .collect();
-        let n_ex = rd_ex.len();
-        if n_ex == 0 {
-            None
-        } else {
-            let dontrun_re = regex!(r"^\\don(trun|ttest)\s*\{");
-            let n_wrap = rd_ex
-                .iter()
-                .filter(|f| {
-                    let text = read(root, f).unwrap_or_default();
-                    let Some((content, _)) = rd_first_block(&text, "examples") else {
-                        return false;
-                    };
-                    let body = content.trim();
-                    let Some(m2) = dontrun_re.find(body) else {
-                        return false;
-                    };
-                    let Some((_, inner_end)) = rd_brace_content(body, m2.end()) else {
-                        return false;
-                    };
-                    body[(inner_end + 1)..].trim().is_empty()
-                })
-                .count();
-            Some(n_wrap as f64 / n_ex as f64)
-        }
-    };
+    let dontrun_example_ratio = share(n_wrapped, n_examples);
 
     // ---- 2. undocumented_params_rate ----------------------------------------
-    let undocumented_params_rate = if ex_fn_rd.is_empty() || exports_filtered.is_empty() {
-        None
-    } else {
-        let mut r = Parser::new();
-        r.set_language(&tree_sitter_r::LANGUAGE.into()).expect("load tree-sitter-r");
-        let rates: Vec<f64> = ex_fn_rd
-            .iter()
-            .filter_map(|f| help_arguments::shown_and_missing(&read(root, f)?, &mut r))
-            .map(|(shown, missing)| missing as f64 / shown as f64)
-            .collect();
-        if rates.is_empty() {
-            None
-        } else {
-            Some(rates.iter().sum::<f64>() / rates.len() as f64)
-        }
-    };
+    let undocumented_params_rate =
+        (!undocumented.is_empty()).then(|| undocumented.iter().sum::<f64>() / undocumented.len() as f64);
 
     // ---- 3. value_doc_rate ---------------------------------------------------
-    let value_doc_rate = if ex_fn_rd.is_empty() {
-        None
-    } else {
-        let n = ex_fn_rd
-            .iter()
-            .filter(|f| rd_has_block(&uncommented(f), "value"))
-            .count();
-        Some(n as f64 / ex_fn_rd.len() as f64)
-    };
+    let value_doc_rate = share(n_value, n_exported);
 
     // ---- 4. references_coverage ----------------------------------------------
-    let references_coverage = if n_rd == 0 {
-        None
-    } else {
-        let n = rd_files
-            .iter()
-            .filter(|f| rd_has_block(&uncommented(f), "references"))
-            .count();
-        Some(n as f64 / n_rd as f64)
-    };
+    let references_coverage = share(n_references, rd_files.len());
 
     // ---- 5. roxygen_doc_coverage ----------------------------------------------
-    let roxygen_doc_coverage = if exports_filtered.is_empty() {
-        None
-    } else {
-        let mut all_syms: std::collections::HashSet<&str> = std::collections::HashSet::new();
-        for v in rd_syms.values() {
-            for s in v {
-                all_syms.insert(s.as_str());
-            }
-        }
-        let n = exports_filtered
-            .iter()
-            .filter(|e| all_syms.contains(e.as_str()))
-            .count();
-        Some(n as f64 / exports_filtered.len() as f64)
-    };
+    let n_documented = exports_filtered.iter().filter(|e| documented.contains(**e)).count();
+    let roxygen_doc_coverage = share(n_documented, exports_filtered.len());
 
     // ---- 6. has_readme ----------------------------------------------------------
     let readme = readme_file(files);

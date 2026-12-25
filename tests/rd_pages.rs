@@ -137,6 +137,16 @@ fn help_figures(files: &[(&str, &str)]) -> [serde_json::Value; 4] {
 }
 
 #[test]
+fn a_comment_ends_with_its_line_however_the_line_ends() {
+    let page = "% a comment\n\\name{f}\n\\alias{f}\n\\usage{f(x, y)}\n\\arguments{\n% another\n\\item{x}{A value.}\n}\n\\value{A value.}\n\\references{A book.}\n";
+    for (what, end) in [("LF", "\n"), ("CR LF", "\r\n"), ("CR", "\r")] {
+        let page = page.replace('\n', end);
+        let got = help_figures(&[("DESCRIPTION", DESC), ("NAMESPACE", "export(f)\n"), ("man/f.Rd", &page)]);
+        assert_eq!(got, [0.5, 1.0, 1.0, 1.0], "{what}");
+    }
+}
+
+#[test]
 fn what_follows_a_percent_sign_in_an_equation_is_read() {
     let page = r"\title{\eqn{95%}}\name{f}\alias{f}\usage{f(x)}\arguments{\item{x}{A.}}\value{\eqn{5%}}\references{A book.}";
     let files = [("DESCRIPTION", DESC), ("NAMESPACE", "export(f)\n"), ("man/f.Rd", page)];
