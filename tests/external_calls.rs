@@ -210,6 +210,158 @@ fn what_rs_own_packages_have_is_known() {
     assert_eq!(called("import(stats4)\n", code), ["stats sd", "stats4 summary", "? file_ext", "? viewport"]);
 }
 
+/// What NAMESPACE gives for sd(x), where `take` is imported from the package yes and `leave` from no.
+fn taken(condition: &str) -> String {
+    called(&format!("if ({condition}) importFrom(yes, sd) else importFrom(no, sd)\n"), "sd(x)").join(" ")
+}
+
+#[test]
+fn a_condition_in_namespace_is_that_of_r_on_linux() {
+    for condition in [
+        "getRversion() >= \"4.0.0\"",
+        "getRversion() >= '4.6.2' && getRversion() <= \"4.6.2\"",
+        "base::getRversion() == \"4.6.2\"",
+        // As versions, not as text.
+        "getRversion() < \"4.10\"",
+        "\"3.5\" < getRversion()",
+        "getRversion() > package_version(\"4.6\")",
+        "getRversion() >= numeric_version('4.4')",
+        "packageVersion(\"base\") >= \"4.0.0\"",
+        "utils::packageVersion('base') > '4'",
+        "R.version$major >= \"4\"",
+        "R.version$major >= 4",
+        "as.numeric(R.version$major) > 3",
+        "as.integer(R.version[[\"major\"]]) == 4L",
+        "version$minor == '6.2'",
+        "R.Version()$major == \"4\"",
+        "paste(R.version$major, R.version$minor, sep = \".\") >= \"4.0.0\"",
+        "R.version.string >= \"R version 4.0.0\"",
+        "R.version$language == \"R\"",
+        ".Platform$OS.type == \"unix\"",
+        ".Platform$OS.type != \"windows\"",
+        "\"windows\" != .Platform[[\"OS.type\"]]",
+        "Sys.info()[[\"sysname\"]] == \"Linux\"",
+        "Sys.info()[\"sysname\"] != 'Darwin'",
+        "tools:::.OStype() == \"unix\"",
+        ".Machine$sizeof.pointer == 8",
+        "TRUE",
+        "!FALSE",
+        "!(getRversion() < \"4.0.0\")",
+        "(.Platform$OS.type == \"windows\") || (getRversion() >= \"3.0.0\")",
+        "getRversion() >= \"3.0.0\" && !(tools:::.OStype() == \"windows\")",
+        // One side is enough.
+        "getRversion() >= \"3.0.0\" || unknown(1)",
+        "unknown(1) || TRUE",
+    ] {
+        assert_eq!(taken(condition), "yes sd", "{condition}");
+        assert_eq!(taken(&format!("!({condition})")), "no sd", "not {condition}");
+    }
+    // What cannot be told: every import counts, and the last of a name.
+    for condition in [
+        "unknown(1)",
+        "getRversion() >= \"4.3.0\" && !is.null(asNamespace(\"utils\")$.AtNames)",
+        "FALSE || unknown(1)",
+        "packageVersion(\"zoo\") < \"1.8.5\"",
+        "getRversion() >= \"a\"",
+        "getRversion() >= limit",
+        // An error in R 4.6.2: a version is text.
+        "getRversion() != 4.5",
+        "Sys.getenv(\"R_OSTYPE\") == \"windows\" || .Platform$OS.type == \"windows\"",
+        "\"getSource\" %in% getNamespaceExports(\"utils\")",
+        "Sys.info()[[\"machine\"]] == \"x\"",
+    ] {
+        assert_eq!(taken(condition), "no sd", "{condition}");
+        assert_eq!(called(&format!("if ({condition}) importFrom(yes, sd)\n"), "sd(x)"), ["yes sd"], "{condition}");
+    }
+}
+
+#[test]
+fn an_import_r_does_not_make_is_none() {
+    // As S7 tells every package to write it, and ggplot2 does.
+    assert_eq!(called("if (getRversion() < \"4.3.0\") importFrom(\"S7\", \"@\")\n", "x@a + x@b"), NONE);
+    let backports = "if (getRversion() < \"4.0.0\") {\n  importFrom(backports, sd, paste)\n  import(other)\n  importMethodsFrom(third, var)\n}\n";
+    assert_eq!(called(backports, "sd(paste(x)); var(x)"), ["base paste", "stats sd", "stats var"]);
+    let chain = "if (getRversion() < \"3.0.0\") {\n  importFrom(a, sd)\n} else if (getRversion() < \"4.0.0\") {\n  importFrom(b, sd)\n} else {\n  importFrom(c, sd)\n}\n";
+    assert_eq!(called(chain, "sd(x)"), ["c sd"]);
+    // What is not an import is read as before.
+    let t = tree(&[
+        ("DESCRIPTION", DESC),
+        ("NAMESPACE", "if (getRversion() < \"4.0.0\") {\n  export(f)\n  S3method(print, f)\n  importFrom(a, sd)\n  import(b)\n}\n"),
+        ("R/a.R", "f <- function(x) sd(x)\n"),
+    ]);
+    let (s, _) = of(&t, "release");
+    assert_eq!((&s["n_exports"], &s["import_from"], &s["imports_whole"]), (&json!(1), &json!(1), &json!(1)));
+}
+
+#[test]
+fn the_last_import_of_a_name_is_the_one_r_keeps() {
+    let filter = |namespace: &str| {
+        let (_, records) = calls_in(namespace, "f <- function(x) filter(x)\n");
+        let r = &records[0];
+        match r["package"].as_str() {
+            Some(package) => package.to_string(),
+            None => format!("? {} {}", r["reasons"]["may_be_masked"], r["could_be"]["filter"].as_str().unwrap_or("-")),
+        }
+    };
+    for (namespace, want) in [
+        ("import(stats)\n", "stats"),
+        ("importFrom(aaa, filter)\nimport(stats)\n", "stats"),
+        ("import(stats)\nimportFrom(aaa, filter)\n", "aaa"),
+        ("import(aaa)\nimport(stats)\n", "stats"),
+        ("import(aaa, stats)\n", "stats"),
+        // aaa may have it.
+        ("import(stats)\nimport(aaa)\n", "? 1 stats"),
+        ("import(stats, aaa)\n", "? 1 stats"),
+        ("importFrom(bbb, filter)\nimport(aaa)\n", "? 1 bbb"),
+        ("import(aaa)\nimport(stats, except = c(filter))\n", "? 1 stats"),
+        ("import(aaa)\nimport(stats, except = \"filter\")\n", "? 1 stats"),
+        // aaa does not give it.
+        ("import(stats)\nimport(aaa, except = c(\"filter\", mutate))\n", "stats"),
+        ("import(aaa, except = filter)\n", "stats"),
+        ("import(aaa, bbb, except = c(filter))\n", "stats"),
+        ("import(stats, except = c(filter))\n", "stats"),
+        ("import(aaa, except = c(mutate))\n", "? 1 stats"),
+        // R takes the methods last, wherever they stand.
+        ("importMethodsFrom(bbb, filter)\nimport(stats)\nimport(aaa)\n", "bbb"),
+    ] {
+        assert_eq!(filter(namespace), want, "{namespace}");
+    }
+    assert_eq!(called("import(methods)\nimport(aaa)\n", "new(x)"), ["? new"]);
+    // Not even the default packages have what no import gives.
+    assert_eq!(called("import(aaa, except = c(mutate))\n", "mutate(x)"), ["? mutate"]);
+    // An export that no import can give is made by the package.
+    assert_eq!(names("export(own)\nimport(aaa, except = own)\n", "f <- function(x) own(x)\n"), NONE);
+}
+
+#[test]
+fn methods_of_a_primitive_come_without_a_function() {
+    let namespace = "importMethodsFrom(Matrix, \"[\", \"+\", \"%*%\", length, t, summary)\n";
+    let code = "x[y] + 1; x[-y]; length(y[1:3]); x %*% y; t(x); summary(x)";
+    assert_eq!(called(namespace, code), ["Matrix summary", "Matrix t", "base %*%", "base length"]);
+    // importFrom() brings the function.
+    assert_eq!(called("importFrom(bit64, \"+\", length)\n", "x + length(y)"), ["bit64 +", "bit64 length"]);
+}
+
+#[test]
+fn a_name_base_has_only_lately_may_be_of_a_package_imported_whole() {
+    let r = "f <- function(x) x %||% paste(deparse1(x), nchar(x) %in% 1)\n";
+    let with = |desc: &str, namespace: &str| {
+        let desc = format!("{DESC}{desc}");
+        of(&tree(&[("DESCRIPTION", &desc), ("NAMESPACE", namespace), ("R/a.R", r)]), "release").1
+    };
+    let masked = json!({"rec": "external_call", "package": null, "calls": 2, "functions": {"%||%": 1, "deparse1": 1},
+                        "reasons": {"not_found": 0, "may_be_masked": 2}, "could_be": {"%||%": "base", "deparse1": "base"}});
+    let base = json!({"rec": "external_call", "package": "base", "calls": 3, "functions": {"%in%": 1, "nchar": 1, "paste": 1}});
+    assert_eq!(with("", "import(rlang)\n"), [base.clone(), masked.clone()]);
+    assert_eq!(with("Depends: rlang\n", ""), [base, masked]);
+    // Nothing else can have it.
+    for (desc, namespace) in [("", ""), ("Depends: R (>= 4.4), stats\n", "import(methods)\n"), ("", "import(rlang, except = c(\"%||%\", deparse1))\n")] {
+        let records = with(desc, namespace);
+        assert_eq!((records.len(), &records[0]["functions"]["%||%"]), (1, &json!(1)), "{desc} {namespace}");
+    }
+    assert_eq!(names("importFrom(rlang, \"%||%\")\nimport(other, except = c(\"%||%\", deparse1))\n", r)[4], "rlang %||%");
+}
+
 #[test]
 fn a_package_attached_by_depends_may_have_the_name_too() {
     let with = |depends: &str| {
@@ -320,7 +472,9 @@ fn code_that_could_not_be_read_calls_nothing_known() {
 #[test]
 fn the_names_of_r_say_which_r_they_are_of() {
     let names = include_str!("../src/r_functions.txt");
-    let version = names.lines().find_map(|l| l.strip_prefix("# Made by ci/r-functions.R with R version ")).expect("a version");
+    let made = |names: &'static str| names.lines().find(|l| l.starts_with("# Made by ci/r-functions.R with R version "));
+    assert_eq!(made(names), made(include_str!("../src/r_base.txt")), "both lists are of one R");
+    let version = made(names).expect("a version").trim_start_matches("# Made by ci/r-functions.R with R version ");
     let version = version.split(' ').next().expect("a number");
     assert!(include_str!("../README.md").contains(&format!("R {version}")), "the README names R {version}");
 }

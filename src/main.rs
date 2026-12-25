@@ -20,10 +20,13 @@ mod contents;
 mod exports;
 mod external_calls;
 mod help_arguments;
+mod imports;
 mod memory;
 mod news;
 mod r_call;
 mod r_code;
+mod r_condition;
+mod r_functions;
 mod rd_pages;
 mod rd_scan;
 mod rds;
@@ -345,7 +348,7 @@ struct Namespace {
     import_from: usize,
     imports_whole: usize,
     use_dyn_lib: usize,
-    imports: external_calls::Imports,
+    imports: imports::Imports,
 }
 
 /// Walk the NAMESPACE AST and tally directive calls by their function name.
@@ -371,14 +374,8 @@ fn parse_namespace(src: &str, parser: &mut Parser) -> Namespace {
                     "S3method" => ns.s3_methods += 1,
                     "exportClasses" => ns.export_classes += 1,
                     "exportMethods" => ns.export_methods += 1,
-                    "importFrom" | "importMethodsFrom" => {
-                        ns.import_from += usize::from(name == "importFrom");
-                        args.iter().for_each(|a| ns.imports.add_from(*a, src));
-                    }
-                    "import" => {
-                        ns.imports_whole += 1;
-                        args.iter().for_each(|a| ns.imports.add_whole(*a, src));
-                    }
+                    "importFrom" => ns.import_from += 1,
+                    "import" => ns.imports_whole += 1,
                     "useDynLib" => ns.use_dyn_lib += 1,
                     _ => {}
                 }
@@ -391,6 +388,7 @@ fn parse_namespace(src: &str, parser: &mut Parser) -> Namespace {
     }
     ns.exports.sort();
     ns.exports.dedup();
+    ns.imports = imports::Imports::read(root, src);
     ns
 }
 
@@ -2847,7 +2845,7 @@ fn metrics_ast(
     files: &[String],
     rule: &exports::ExportRule,
     package: &str,
-    imports: &external_calls::Imports,
+    imports: &imports::Imports,
     parser: &mut Parser,
 ) -> (Vec<FnStat>, std::collections::BTreeSet<String>, Oo, r_code::RCode) {
     let r_files = r_files(files);

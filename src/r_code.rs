@@ -2,8 +2,9 @@
 // own: which functions the code calls by name, and the use of T and F.
 
 use crate::code_patterns::Patterns;
-use crate::external_calls::{Imports, is_syntax};
+use crate::imports::Imports;
 use crate::r_call::{Argument, Call, inside, operator, text_of};
+use crate::r_functions::is_syntax;
 use crate::{assigned_part, assignment, called_name, called_package, unquoted};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
