@@ -5,16 +5,27 @@
 args <- commandArgs(TRUE)
 out <- file(args[2], "w", encoding = "UTF-8")
 say <- function(...) writeLines(gsub("[\r\n]", " ", paste(..., sep = "\t")), out)
-heads <- function(e, own) {  # the names of the functions called anywhere in e, but for those of another package
-  found <- new.env()
+heads <- function(e, own) {  # the names of the functions R calls to evaluate e, but for those of another package
+  found <- new.env(); none <- quote(expr = )
+  add <- function(name) assign(name, TRUE, found)
+  head_of <- function(f) {
+    if (is.symbol(f) || is.character(f)) return(as.character(f)[1L])
+    if (is.call(f) && length(f) == 3L && as.character(f[[1L]])[1L] %in% c("::", ":::") && as.character(f[[2L]])[1L] == own)
+      return(as.character(f[[3L]])[1L])
+    NULL
+  }
   walk <- function(e) {
     if (is.call(e)) {
-      f <- e[[1L]]
-      if (is.symbol(f) || is.character(f)) assign(as.character(f)[1L], TRUE, found)
-      else if (is.call(f) && length(f) == 3L && as.character(f[[1L]])[1L] %in% c("::", ":::") && as.character(f[[2L]])[1L] == own)
-        assign(as.character(f[[3L]])[1L], TRUE, found)
-      for (i in seq_along(e)) if (!identical(e[[i]], quote(expr = ))) walk(e[[i]])
-    } else if (is.pairlist(e)) for (i in seq_along(e)) if (!identical(e[[i]], quote(expr = ))) walk(e[[i]])
+      h <- head_of(e[[1L]]); if (length(h)) add(h) else if (is.call(e[[1L]])) walk(e[[1L]])
+      if (length(e) == 3L && length(h) && h %in% c("<-", "=", "<<-")) { target(e[[2L]], TRUE); walk(e[[3L]]) }
+      else for (i in seq_along(e)[-1L]) if (!identical(e[[i]], none)) walk(e[[i]])
+    } else if (is.pairlist(e)) for (i in seq_along(e)) if (!identical(e[[i]], none)) walk(e[[i]])
+  }
+  target <- function(t, outer) {  # `g(f(x)) <- v` calls f, `g<-` and `f<-`
+    if (!is.call(t)) return()
+    h <- head_of(t[[1L]]); if (length(h)) { add(paste0(h, "<-")); if (!outer) add(h) } else if (is.call(t[[1L]])) walk(t[[1L]])
+    if (length(t) > 1L && !identical(t[[2L]], none)) target(t[[2L]], FALSE)
+    for (i in seq_along(t)) if (i >= 3L && !identical(t[[i]], none)) walk(t[[i]])
   }
   walk(e)
   ls(found, all.names = TRUE)
