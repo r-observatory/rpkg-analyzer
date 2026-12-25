@@ -234,8 +234,9 @@ fn language_for_ext(path: &str) -> Option<tree_sitter::Language> {
 /// The package's R code: the files of R/, R/unix and R/windows that R reads, by any of its five
 /// endings, as list_files_with_type(type = "code") finds them (src/library/tools/R/utils.R in
 /// R 4.6.2). Every figure about the R code reads these.
+/// R/mac and R/aqua are in R's own packages alone, up to R 2.8.
 fn is_r_file(path: &str) -> bool {
-    regex!(r"^R/(?:(?:unix|windows)/)?[A-Za-z0-9][^/]*\.[RrSsq]$").is_match(path)
+    regex!(r"^R/(?:(?:unix|windows|mac|aqua)/)?[A-Za-z0-9][^/]*\.[RrSsq]$").is_match(path)
 }
 
 fn r_files(files: &[String]) -> Vec<&str> {
@@ -2943,12 +2944,16 @@ enum Lang {
     Other,
 }
 
-/// Family for a file extension, so extensions roll up into meaningful groups.
-fn ext_category(ext: &str) -> &'static str {
-    match ext.to_ascii_lowercase().as_str() {
+/// Family for a file, by its extension, so extensions roll up into meaningful groups.
+fn category(path: &str) -> &'static str {
+    // Elsewhere .q is no R code but what other programs write.
+    if is_r_file(path) {
+        return "code";
+    }
+    match file_ext(path).to_ascii_lowercase().as_str() {
         "r" | "c" | "cc" | "cpp" | "cxx" | "h" | "hpp" | "hxx" | "f" | "f90" | "f95" | "f03"
         | "f08" | "rs" | "py" | "java" | "scala" | "jl" | "go" | "sh" | "bash" | "pl" | "rb"
-        | "lua" | "sql" | "stan" | "jags" | "bug" | "s" | "q" | "asm" => "code",
+        | "lua" | "sql" | "stan" | "jags" | "bug" | "s" | "asm" => "code",
         "rmd" | "qmd" | "rnw" | "rd" | "md" | "markdown" | "tex" | "ltx" | "rst" | "org"
         | "adoc" | "asciidoc" | "ipynb" | "texi" | "pod" => "documentation",
         "csv" | "tsv" | "rda" | "rdata" | "rds" | "json" | "ndjson" | "xml" | "parquet"
@@ -3487,13 +3492,17 @@ fn run() {
     // inst/ web assets), distinct from the code-dir lang_breakdown. Flags
     // likely-minified/generated files (a very long single line).
     let mut all_lang: BTreeMap<String, usize> = BTreeMap::new();
+    // The same lines by family (code / documentation / data / config / web).
+    let mut language_categories: BTreeMap<&str, usize> = BTreeMap::new();
     let mut minified_asset_files = 0i64;
     for f in &files {
         if is_noncode(f) {
             continue;
         }
         let Some(content) = read(&root, f) else { continue };
-        *all_lang.entry(file_ext(f)).or_insert(0) += loc(&content);
+        let l = loc(&content);
+        *all_lang.entry(file_ext(f)).or_insert(0) += l;
+        *language_categories.entry(category(f)).or_insert(0) += l;
         if content.lines().any(|ln| ln.chars().count() > 2000) {
             minified_asset_files += 1;
         }
@@ -3504,11 +3513,6 @@ fn run() {
             "js" | "html" | "htm" | "css" | "ts" | "jsx" | "tsx" | "vue" | "scss" | "sass"
         )
     });
-    // Roll extensions up into families (code / documentation / data / config / web).
-    let mut language_categories: BTreeMap<String, usize> = BTreeMap::new();
-    for (ext, l) in &all_lang {
-        *language_categories.entry(ext_category(ext).to_string()).or_insert(0) += l;
-    }
 
     // --- DESCRIPTION ---
     let get = |k: &str| desc.get(k).cloned().unwrap_or_default();

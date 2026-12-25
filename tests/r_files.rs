@@ -73,13 +73,28 @@ fn every_figure_reads_r_code_whatever_its_ending() {
 #[test]
 fn only_the_files_r_reads_are_r_code() {
     let (s, read) = read_files(&[
-        "R/a.R", "R/bootfuns.q", "R/unix/b.S", "R/windows/c.r", "R/0.s",
+        "R/a.R", "R/bootfuns.q", "R/unix/b.S", "R/windows/c.r", "R/0.s", "R/mac/l.R", "R/aqua/m.R",
         // R passes these over.
         "R/old/d.R", "R/unix/old/e.R", "R/_f.R", "R/.g.R", "R/README", "R/h.R.save", "R/i.Rmd", "src/j.s", "inst/R/k.R",
     ]);
-    assert_eq!(read, ["R/0.s", "R/a.R", "R/bootfuns.q", "R/unix/b.S", "R/windows/c.r"]);
-    assert_eq!(s["files_r"], 5);
-    assert_eq!(s["loc_r"], 5);
+    assert_eq!(read, ["R/0.s", "R/a.R", "R/aqua/m.R", "R/bootfuns.q", "R/mac/l.R", "R/unix/b.S", "R/windows/c.r"]);
+    assert_eq!(s["files_r"], 7);
+    assert_eq!(s["loc_r"], 7);
+}
+
+#[test]
+fn a_file_is_code_by_the_endings_q_and_s_where_r_or_an_assembler_reads_it() {
+    let one_line = |path: &str| {
+        let s = summary(&tree(&[("DESCRIPTION", ""), (path, "1\n")]), "release");
+        s["language_categories"].clone()
+    };
+    for path in ["R/a.q", "R/unix/a.s", "R/a.S", "src/a.s", "src/a.S", "inst/asm/a.s"] {
+        assert_eq!(one_line(path), json!({"code": 1, "other": 0}), "{path}");
+    }
+    // Genetics programs write their results to such files.
+    for path in ["inst/extdata/run_K2.3.Q", "inst/extdata/a.q", "R/old/a.q", "tests/a.q"] {
+        assert_eq!(one_line(path), json!({"other": 1}), "{path}");
+    }
 }
 
 /// The figures that are 0 or false where the R code holds none of what they count, and a density.

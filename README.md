@@ -259,7 +259,8 @@ names), `datasets` (object names from `data/datalist` or file stems),
 The package's R code is the files R reads: those in `R/`, `R/unix` and `R/windows` whose name
 begins with an ASCII letter or digit and ends in `.R`, `.r`, `.S`, `.s` or `.q`. `files_r`,
 `loc_r` and every other figure about the R code read these and no others, so `R/sysdata.rda`, a
-README in `R/` and any other subdirectory of `R/` count nowhere among them. Up to 0.5.3 the
+README in `R/` and any other subdirectory of `R/` count nowhere among them. (R's own packages had
+`R/mac` and `R/aqua` up to R 2.8, and these are read too.) Up to 0.5.3 the
 functions came from the `.R` and `.r` files anywhere under `R/`, the figures per 1,000 lines and
 `unsafe_pattern_score` from the `.R` files alone, `files_r` counted every file under `R/` and
 `loc_r` the lines of every text file there.
@@ -389,7 +390,7 @@ own rule rather than inheriting one baked in here.
 
 `all_languages` (LOC by extension over the whole package, including `inst/`),
 `language_categories` (rollup into code / documentation / data / config / web /
-other), `has_web_assets`, `minified_asset_files`, `nexpr` (median expression
+other; a `.q` file is code only where it is the package's R code), `has_web_assets`, `minified_asset_files`, `nexpr` (median expression
 nodes per code line).
 
 ### Whitespace and style, per subdirectory
@@ -459,7 +460,8 @@ they hold files but none names a framework. `test_frameworks_used` lists every f
 hit, `test_frameworks_declared` the ones named in Suggests. `n_test_units` counts the primary
 framework's unit, named in `test_unit`: `test_block` (testthat `test_that()` and `it()`),
 `expectation` (tinytest `expect_*()`, testit `assert()`), `test_function` (RUnit `test*`
-functions), `script_file` (`tests/*.R`, and `tests/*.Rin`, which R runs to write one).
+functions), `script_file` (`tests/*.R`, and `tests/*.Rin`, which R runs to write one: `a.Rin` with
+its `a.R` beside it is one script).
 `n_rout_save` counts `tests/*.Rout.save`.
 
 For testthat, `n_test_blocks` counts blocks and `n_test_blocks_cran_skipped` those CRAN skips:

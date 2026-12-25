@@ -16,7 +16,6 @@ fn re(p: &str) -> regex::Regex {
 static TEST_R_FILE: LazyLock<regex::Regex> = LazyLock::new(|| re(r"^(?:tests|inst/tinytest|inst/unitTests)/.*\.[Rr]$"));
 static HELPER: LazyLock<regex::Regex> = LazyLock::new(|| re(r"^tests/testthat/(?:helper|setup)[^/]*$"));
 static TESTTHAT_TEST: LazyLock<regex::Regex> = LazyLock::new(|| re(r"^tests/testthat/test[^/]*\.[Rr]$"));
-/// What R CMD check runs. A .Rin file writes an .R file, which is run after it.
 static SCRIPT: LazyLock<regex::Regex> = LazyLock::new(|| re(r"^tests/[^/]+\.(?:[Rr]|Rin)$"));
 static ROUT_SAVE: LazyLock<regex::Regex> = LazyLock::new(|| re(r"^tests/[^/]+\.Rout\.save$"));
 static HELPER_R_FILE: LazyLock<regex::Regex> =
@@ -53,6 +52,13 @@ pub struct TestSuite {
     pub blocks: Option<BlockCounts>,
 }
 
+/// What R CMD check runs. A .Rin file writes an .R file, which is run after it: with that file beside
+/// it, the two are one script.
+fn scripts(files: &[String]) -> Vec<&String> {
+    let written = |rin: &str| rin.strip_suffix("in").is_some_and(|r| files.iter().any(|f| f == r));
+    files.iter().filter(|f| SCRIPT.is_match(f) && !written(f)).collect()
+}
+
 pub fn test_suite(root: &Path, files: &[String], suggests: &[String]) -> TestSuite {
     let texts: Vec<(&String, String)> = files
         .iter()
@@ -68,7 +74,7 @@ pub fn test_suite(root: &Path, files: &[String], suggests: &[String]) -> TestSui
     let testit = with(&|f, t| is_testit(f, t));
     let testthat_files: Vec<&String> =
         files.iter().filter(|f| TESTTHAT_TEST.is_match(f) || *f == "tests/testthat.R").collect();
-    let scripts: Vec<&String> = files.iter().filter(|f| SCRIPT.is_match(f)).collect();
+    let scripts = scripts(files);
     let n_unitizer = files.iter().filter(|f| f.starts_with("tests/unitizer/")).count();
 
     // Pushed in the tie-break order: testthat, tinytest, RUnit, testit, unitizer, scripts.
@@ -221,7 +227,7 @@ fn skip_wrappers(root: &Path, files: &[String], parser: &mut Parser) -> HashSet<
 /// Whether every test_check() in the tests/*.R runners sits inside a NOT_CRAN condition.
 fn runner_gated(root: &Path, files: &[String], parser: &mut Parser) -> bool {
     let (mut calls, mut gated_calls) = (0usize, 0usize);
-    for f in files.iter().filter(|f| SCRIPT.is_match(f)) {
+    for f in scripts(files) {
         let Some(src) = crate::read(root, f) else { continue };
         let Some(tree) = parse(parser, &src) else { continue };
         let mut st = vec![(tree.root_node(), false)];
