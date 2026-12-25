@@ -76,6 +76,7 @@ One `summary` record per run, followed by intermediate records:
 | `export` | exported symbol | `symbol` |
 | `function` | R or compiled function | `lang` (`r`/`c`/`cpp`/`rust`/`fortran`), `name`, `file`, `line`, `loc`; R nodes also `exported` (null when [not known](#r-functions)), `n_params`, `cyclocomp` |
 | `call_edge` | one call-graph edge | `graph` (`r`/`native`/`c`/`rust`/`fortran`), `from`, `to` |
+| `external_call` | package the R code calls, and one for the calls whose package is not known | `package` (null when not known), `calls`, `functions` (how often each is called, by name); with a null `package` also `reasons` and `could_be`; see [Calls to other packages](#calls-to-other-packages) |
 | `dcf` | package version | every DESCRIPTION field verbatim (the catch-all) |
 | `release_notes` | package version, only when its NEWS has a section for it | `package_version`, `news_file`, `release_notes_source` (`news_md`, `news_rd`, `news_plain`), `release_notes` (at most 16,384 bytes, cut at a character boundary), `release_notes_truncated` |
 | `dataset` | object provided under `data/`, `R/sysdata.rda`, or `inst/extdata` | `name`, `file`, `origin_dir`, `format`, `compression`, `class`, `kind`, `nrow`, `ncol`, `column_detail`, `columns[]`, `schema_fp`, `shape_fp`, `content_fp`, `row_sketch`, `confidence`; see [Dataset records](#dataset-records) |
@@ -285,6 +286,22 @@ names), `datasets` (object names from `data/datalist` or file stems),
 `num_vignettes`, `num_demos`, `files_r`, `files_src`, `files_tests`,
 `files_inst` (`inst/include` only), `files_vignettes`.
 
+What a package ships besides functions is counted from the names of its files, by the rule of the tool
+that looks for them. A figure says that the files are there, and not what the package is for. On `git`
+input it is what the release would have.
+
+| Column | Counts |
+|---|---|
+| `n_shiny_apps` | folders under `inst/`, or `inst/` itself, that shiny runs as an app: with `app.R`, or with `server.R` and either `ui.R` or `www/index.html`, in any case. An app that a function in `R/` makes is not among them |
+| `n_htmlwidgets` | `inst/htmlwidgets/<name>.yaml` with `<name>.js` beside it. A widget without the `.yaml`, which htmlwidgets allows, cannot be told from any other script and does not count |
+| `n_rmarkdown_templates` | folders `inst/rmarkdown/templates/<name>/` with `template.yaml`, or `template.yml`, which RStudio reads too, and with `skeleton/skeleton.Rmd` |
+| `n_quarto_extensions` | folders anywhere under `inst/` with `_extension.yml` or `_extension.yaml` |
+| `n_rstudio_addins` | the different functions that `inst/rstudio/addins.dcf` names in `Binding`. Null when the file is no text |
+| `n_stan_files` | `.stan` files anywhere, included parts of models and tests among them |
+| `n_java_files` | `.jar` and `.java` files anywhere |
+| `n_python_files` | `.py` files under `inst/` |
+| `n_exec_scripts` | the files R installs from `exec/`: those in the folder itself whose names do not begin with a dot. `.stan` files, which rstantools once kept there, count only as Stan files |
+
 The package's R code is the files R reads: those in `R/`, `R/unix` and `R/windows` whose name
 begins with an ASCII letter or digit and ends in `.R`, `.r`, `.S`, `.s` or `.q`. `files_r`,
 `loc_r` and every other figure about the R code read these and no others, so `R/sysdata.rda`, a
@@ -458,6 +475,72 @@ each with `n_nodes`, `n_edges`, `n_clusters`, `node_degree_max`,
 `fnet` is 58 nodes / 38 edges. So the full call graph (R-to-R, R-to-native, and
 each compiled language internally) is covered without external tooling.
 
+### Calls to other packages
+
+An `external_call` record says how often the R code calls the functions of one other package:
+
+```json
+{"rec":"external_call","package":"dplyr","calls":7,"functions":{"filter":3,"mutate":4}}
+```
+
+The records are in the order of the packages' names, and the one with a null `package` is the last.
+Each place in the R code where a function is called by its name counts once, inside functions and at
+the top level, whether or not that code ever runs. Names in quotes or backticks, operators and
+`f(x) <- v` are read as for the [call network](#call-network). A function that is passed on and not
+called, as in `lapply(x, f)` or `x %>% f`, does not count, and neither does `x$f()`.
+
+Whose a function is follows R's own search, in this order:
+
+1. `pkg::f()` and `pkg:::f()` are of `pkg`. `own::f()` is no external call.
+2. A name that is an argument of a function around the call, or a variable of one, is left out. A
+   variable counts from where it is assigned (`names <- names(x)` calls the `names` of base), and one
+   that is plainly no function, such as `n <- NULL`, does not count, since R passes over it.
+3. The package's own functions are left out: what the top level of the code assigns, also inside an
+   `if`, by `assign()` or by `setGeneric()`. So is a name that `export()` lists and nothing defines,
+   such as a function in `R/sysdata.rda`, unless a package that is imported whole may have it.
+4. `importFrom()` and `importMethodsFrom()` in NAMESPACE. `importFrom(a, new = old)` counts as `old`.
+   One of R's own packages in `import()` comes here too, since what it exports is known.
+5. base.
+6. What the code assigns by `<<-`, or by `assign()` to another place, is left out.
+7. The packages R attaches: those of its own that Depends names, then stats, graphics, grDevices,
+   utils, datasets and methods.
+
+The calls that are left are counted under a null `package`, for one of two `reasons`:
+
+- `not_found`: the name is in none of these lists. It may be of a package that is imported whole, that
+  Depends names or that `library()` attaches, or be made by the package in a way the code does not show,
+  such as a method of a reference class or a function of an Rcpp module.
+- `may_be_masked`: step 7 has the name, but NAMESPACE imports a package whole, or Depends names one, that
+  is not one of R's own. R looks there first, and what such a package exports is not known here.
+  `could_be` gives the package of step 7 for each of these names.
+
+```json
+{"rec":"external_call","package":null,"calls":4,"functions":{"head":1,"mutate":1,"sd":2},"reasons":{"may_be_masked":3,"not_found":1},"could_be":{"head":"utils","sd":"stats"}}
+```
+
+A name of base always counts as base, although an import can mask it. A package that `library()` attaches
+while the code runs is not taken into account. Code in a formula or in `quote()` counts like any other,
+so `y ~ s(x)` calls `s`.
+
+R's syntax does not count: `if`, `for`, `while`, `repeat`, `function`, `return`, `break`, `next`, `{`,
+`(` and the assignments. Nor do base's operators for arithmetic, comparison and logic, `:`, `~`, `::`,
+and those that take or replace a part (`[`, `[[`, `$`, `@`). `%in%`, `%o%`, `%x%`, `%*%` and `%||%` count
+as functions of base, and every operator that is imported by name from another package counts.
+
+The names of R's own packages are those of R 4.6.2, for whatever version of R a package was written:
+every function in base, and every function the others export, with those that only Windows or only Unix
+has. A function R has dropped since, such as `.readRDS()`, is `not_found`. They are in
+`src/r_functions.txt`, which `ci/r-functions.R` writes.
+
+In the summary:
+
+- `n_external_packages_called` is the number of packages that are known to be called. base is one of them.
+- `n_external_calls` is the number of calls in all the records, those of an unknown package among them.
+- `n_external_calls_unknown` is the number of calls whose package is not known.
+
+All three are null, and there is no record, when the package has R code and none of its files could be
+opened. A package without R code has 0.
+
 ### Static-check-style signals
 
 `n_native_calls` (`.Call`/`.C`/`.Fortran`/`.External`), `n_library_calls_in_r`
@@ -471,6 +554,33 @@ are 0 or false, because the release holds none of what they count. The figures p
 code (`global_state_write_density`, `deprecated_idiom_density`, `debug_artifact_density`) are null in
 both cases: there is no line to count by. Up to 0.5.3 the counts and the score were 0 where nothing
 had been read.
+
+### Code patterns
+
+One count for each pattern, over all the R code. They come from the parsed code, so comments and strings
+never count. (The older `n_library_calls_in_r`, `n_internal_calls`, `deprecated_idiom_density` and
+`unsafe_pattern_score` look for text and stay as they are.) They grow with the size of the package, and
+some are only a matter of style, so a sum of them says nothing. Each is null when the package has R code
+and none of its files could be opened, and 0 when there is none of it.
+
+A function is meant by its name, alone or as `pkg::name` with the package it is of. One of that name the
+package defines itself counts too. `x |> f()` is read as `f(x)`, and brackets around a value make no
+difference.
+
+| Column | Counts | Does not count |
+|---|---|---|
+| `n_bare_t_f` | `T` and `F` as values | a name that is assigned or given to an argument; `x$T`, `T$x` and `T[1]`; a `T` that is an argument or variable of the function, or that the package defines; `T` in a formula or in `quote()`, `bquote()`, `substitute()` or `expression()`, unless it is the value of a named argument, as in `y ~ s(x, fx = T)` |
+| `n_one_to_length` | `1:length(x)`, and the same with `nrow`, `ncol`, `NROW` and `NCOL`, also as `1L:` | `1:(length(x) - 1)` |
+| `n_library_in_function` | `library()` and `require()` inside a function | `requireNamespace()`; calls at the top level |
+| `n_equals_na` | `==` and `!=` with `NA`, `NA_integer_`, `NA_real_`, `NA_character_` or `NA_complex_` on a side | `x %in% NA` |
+| `n_class_equals` | `class(x) == "a"` and `!=`, with the string on either side | `class(x)[1] == "a"`, `class(x) == class(y)` |
+| `n_vector_op_in_condition` | each `&` and `\|` in the condition of an `if` or `while`, also under `!`, `&&` and `\|\|` | one inside a call, a subset or a comparison, as in `if (any(a & b))` |
+| `n_absolute_paths` | strings that begin with `/home/`, `/root/`, `/Users/`, `/Volumes/`, `/mnt/` or a drive such as `C:\` or `C:/`, and go on with a name | those that every computer has, such as `/usr/bin`, `/etc`, `/tmp` and `/dev/null`; `C:/` alone; URLs; `~/x` |
+| `n_download_without_mode` | `download.file()` without `mode`, whether by name or in the fifth place | a call that passes on `...`, which may hold it |
+| `n_eval_parse` | `eval(parse(text = x))`, also as `eval(parse(text = x)[[1]])` | `eval(parse(file))`; text that is parsed first and evaluated later |
+| `n_shell_paste` | `system()` and `shell()` whose command, and `system2()` whose command or `args`, is a call of `paste()`, `paste0()`, `sprintf()` or `glue()` | a command that was put together before, in a variable |
+| `n_setenv` | `Sys.setenv()` with an argument | `Sys.setenv()` |
+| `n_internal_function` | calls of `.Internal()` | the word in a comment or string, which `n_internal_calls` counts |
 
 ### SystemRequirements
 
