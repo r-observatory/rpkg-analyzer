@@ -19,20 +19,35 @@ pub struct RCode {
     /// How often each function is called as `package::name()`, by package, without the package's own.
     pub by_package: BTreeMap<String, BTreeMap<String, i64>>,
     /// The names the code defines in the namespace, but for those that are plainly no function.
-    pub own: HashSet<String>,
-    /// The names it assigns to somewhere else, by `<<-` or assign().
-    pub made: HashSet<String>,
+    own: HashSet<String>,
+    /// The names it only changes in a file, by names(x) <- and the like, and those it gives a value.
+    changed: HashSet<String>,
+    given: HashSet<String>,
+    /// The names its functions assign to by `<<-` that are not in the same file, and whether that only
+    /// changes a value.
+    outward: HashSet<(String, bool)>,
+    /// The names it assigns to somewhere else.
+    made: HashSet<String>,
     pub patterns: Patterns,
     /// How often T and F are used as values, and whether the code gives them one at the top level.
     logical: [i64; 2],
     own_logical: [bool; 2],
 }
 
-/// From which byte of the file a name stands for a value, and for one that may be a function.
+/// From which byte of the file a name stands for a value, for one that may be a function, and for one
+/// that is changed, as by names(x) <- v. That leaves a function one and a constant one.
 #[derive(Clone, Copy)]
 struct Bound {
     value: usize,
     function: usize,
+    changed: usize,
+}
+
+impl Bound {
+    /// Whether the scope gives the name a value before it changes that.
+    fn is_given(&self) -> bool {
+        self.value < self.changed
+    }
 }
 
 const NEVER: usize = usize::MAX;
@@ -48,8 +63,8 @@ struct Scope<'t> {
     /// The functions called in the functions inside it, and how often. They run later, so where the
     /// scope defines a name does not matter to them.
     inner: HashMap<Cow<'t, str>, i64>,
-    /// The names the functions inside it assign to by `<<-`.
-    outward: Vec<&'t str>,
+    /// The names the functions inside it assign to by `<<-`, and whether that only changes a value.
+    outward: Vec<(&'t str, bool)>,
     /// Where T and F are used as values in it, and how often in the functions inside it.
     logical: Vec<(usize, usize)>,
     inner_logical: [i64; 2],
@@ -64,20 +79,37 @@ const LOGICAL: [&str; 2] = ["T", "F"];
 
 impl<'t> Scope<'t> {
     fn bind(&mut self, name: &'t str, at: usize, may_be_function: bool) {
-        let bound = self.bound.entry(name).or_insert(Bound { value: NEVER, function: NEVER });
+        let bound = self.bound(name);
         bound.value = bound.value.min(at);
         if may_be_function {
             bound.function = bound.function.min(at);
         }
     }
 
+    /// Changes the value of a name, which may be one from outside the scope.
+    fn change(&mut self, name: &'t str, at: usize) {
+        let bound = self.bound(name);
+        bound.value = bound.value.min(at);
+        bound.changed = bound.changed.min(at);
+    }
+
+    fn bound(&mut self, name: &'t str) -> &mut Bound {
+        self.bound.entry(name).or_insert(Bound { value: NEVER, function: NEVER, changed: NEVER })
+    }
+
     /// Leaves in `inner` and `inner_logical` every use of a name in the scope that is not one of its own,
     /// and in `outward` every name it does not have.
     fn settle(&mut self) {
         let Scope { bound, calls, inner, outward, defaults_end, .. } = self;
-        outward.retain(|name| match bound.get_mut(name) {
+        // What is changed and was given nothing here is a copy of something from outside.
+        for bound in bound.values_mut().filter(|bound| !bound.is_given()) {
+            bound.function = bound.function.min(bound.changed);
+        }
+        outward.retain(|(name, is_change)| match bound.get_mut(name) {
             Some(bound) => {
-                bound.function = 0;
+                if !is_change {
+                    bound.function = 0;
+                }
                 false
             }
             None => true,
@@ -260,12 +292,36 @@ impl RCode {
         for (name, n) in top.inner {
             *self.by_name.entry(name.into_owned()).or_default() += n;
         }
-        self.own.extend(top.bound.iter().filter(|(_, bound)| bound.function < NEVER).map(|(name, _)| name.to_string()));
-        self.made.extend(top.outward.into_iter().map(str::to_string));
+        for (name, bound) in &top.bound {
+            if bound.function < bound.changed || bound.is_given() && bound.function < NEVER {
+                self.own.insert(name.to_string());
+            } else if bound.changed < NEVER && !bound.is_given() {
+                self.changed.insert(name.to_string());
+            }
+            if bound.is_given() {
+                self.given.insert(name.to_string());
+            }
+        }
+        self.outward.extend(top.outward.into_iter().map(|(name, is_change)| (name.to_string(), is_change)));
         for (i, name) in LOGICAL.iter().enumerate() {
             self.logical[i] += top.inner_logical[i];
             self.own_logical[i] |= top.bound.contains_key(name);
         }
+    }
+
+    /// Whether the code defines a function of this name in the namespace, or may.
+    pub fn defines(&self, name: &str) -> bool {
+        let is_given = self.given.contains(name);
+        self.own.contains(name) || !is_given && self.changed.contains(name) || is_given && self.assigns_outside(name, false)
+    }
+
+    /// Whether it may make a function of this name somewhere else, where R looks last.
+    pub fn makes(&self, name: &str) -> bool {
+        self.made.contains(name) || !self.given.contains(name) && [false, true].iter().any(|&is_change| self.assigns_outside(name, is_change))
+    }
+
+    fn assigns_outside(&self, name: &str, is_change: bool) -> bool {
+        self.outward.contains(&(name.to_string(), is_change))
     }
 
     /// How often T and F are used as values, where the code does not say what they are.
@@ -297,31 +353,36 @@ impl RCode {
     fn assign<'t>(&mut self, n: Node<'t>, file: &mut File<'t>) {
         let bytes = file.src.as_bytes();
         let Some((target, value)) = assignment(n, bytes) else { return };
-        // names(x[1]) <- v gives x another value. f(x) <- v can leave it a function and x[1] <- v cannot.
+        // names(x[1]) <- v changes the value of x. After f(x) <- v that may be a function, and after
+        // x[1] <- v it is none.
         let mut variable = target;
-        let mut may_be_function = may_be_function(value, file.src);
+        let mut only_calls = true;
         while let Some(part) = assigned_part(variable, true, bytes) {
-            may_be_function = (variable == target || may_be_function) && matches!(variable.kind(), "call" | "arguments" | "argument");
+            only_calls &= matches!(variable.kind(), "call" | "arguments" | "argument");
             variable = part;
         }
         if !(variable.kind() == "identifier" || variable == target && variable.kind() == "string") {
             return;
         }
         let name = file.name(variable);
+        let is_change = variable != target && only_calls;
+        let may_be_function = if variable == target { may_be_function(value, file.src) } else { only_calls };
         if matches!(operator(n), "<<-" | "->>") {
-            self.assign_outside(name, may_be_function, file);
+            if may_be_function {
+                self.assign_outside(name, is_change, file);
+            }
+        } else if is_change {
+            // names(x) <- x <- v changes x after it is given v.
+            file.scope().change(name, n.end_byte() + 1);
         } else {
             file.scope().bind(name, n.end_byte(), may_be_function);
         }
     }
 
     /// Gives a name to a value that is assigned from inside a function to what is around it.
-    fn assign_outside<'t>(&mut self, name: &'t str, may_be_function: bool, file: &mut File<'t>) {
-        if !may_be_function {
-            return;
-        }
+    fn assign_outside<'t>(&mut self, name: &'t str, is_change: bool, file: &mut File<'t>) {
         match file.scopes.len().checked_sub(2) {
-            Some(around) => file.scopes[around].outward.push(name),
+            Some(around) => file.scopes[around].outward.push((name, is_change)),
             None => {
                 self.made.insert(name.to_string());
             }
@@ -373,7 +434,7 @@ const GIVE_NO_FUNCTION: [&str; 12] = [
 
 /// Whether what `n` gives may be a function. False only where the code shows that it is none: a constant,
 /// a formula, a part taken with `[`, what arithmetic, a comparison or logic makes, and what a function
-/// gives that never gives one.
+/// gives that never gives one. In !!x, rlang puts what x holds.
 fn may_be_function(n: Node, src: &str) -> bool {
     let mut n = inside(n);
     // The value of a <- b <- 1 is the last one. A chain is looked along from each of its assignments, so
@@ -387,7 +448,11 @@ fn may_be_function(n: Node, src: &str) -> bool {
     }
     match n.kind() {
         "true" | "false" | "null" | "na" | "inf" | "nan" | "integer" | "float" | "complex" | "string" | "subset" => false,
-        "unary_operator" | "binary_operator" => !called_name(&n, src.as_bytes()).is_some_and(is_syntax),
+        "unary_operator" | "binary_operator" => {
+            let name = |n: Node| called_name(&n, src.as_bytes());
+            let is_injected = name(n) == Some("!") && n.child_by_field_name("rhs").and_then(name) == Some("!");
+            is_injected || !name(n).is_some_and(is_syntax)
+        }
         _ => true,
     }
 }

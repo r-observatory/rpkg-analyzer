@@ -35,6 +35,8 @@ fn a_folder_shiny_can_run() {
     count(&["inst/app/ui.R", "inst/app/server.R", "inst/app/global.R", "inst/app/www/a.css"], 1);
     // shiny finds these names in any case, and takes a page in HTML for ui.R.
     count(&["inst/a/App.r", "inst/b/UI.r", "inst/b/Server.R", "inst/c/server.r", "inst/c/www/index.html"], 3);
+    count(&["inst/a/server.R", "inst/a/WWW/index.html", "inst/b/server.R", "inst/b/www/Index.HTML"], 2);
+    count(&["inst/a/server.R", "inst/a/b/www/index.html", "inst/b/server.R", "inst/b/awww/index.html"], 0);
     count(&["inst/app.R", "inst/examples/deep/er/app.R"], 2);
     count(&["inst/app/app.R", "inst/app/ui.R", "inst/app/server.R"], 1);
     // The parts of an app, a server without a page, and what is not installed.

@@ -292,7 +292,7 @@ input it is what the release would have.
 
 | Column | Counts |
 |---|---|
-| `n_shiny_apps` | folders under `inst/`, or `inst/` itself, that shiny runs as an app: with `server.R` and either `ui.R` or `www/index.html`, or with an `app.R` whose text has the word "shiny", the names and the word in any case. Other packages have an `app.R` too, such as the web services of RestRserve. An app that only calls a function of its package, and does not say shiny, is missed. A folder with `_server.yml`, which another package runs, is not one, and neither is the folder `R/` of an app. Null when an `app.R` that would decide it is no text |
+| `n_shiny_apps` | folders under `inst/`, or `inst/` itself, that shiny runs as an app: with `server.R` and either `ui.R` or `www/index.html`, or with an `app.R` whose text has the word "shiny", all of them in any case. Other packages have an `app.R` too, such as the web services of RestRserve. An app that only calls a function of its package, and does not say shiny, is missed. A folder with `_server.yml`, which another package runs, is not one, and neither is the folder `R/` of an app. Null when an `app.R` that would decide it is no text |
 | `n_htmlwidgets` | `inst/htmlwidgets/<name>.yaml` with `<name>.js` beside it. A widget without the `.yaml`, which htmlwidgets allows, cannot be told from any other script and does not count |
 | `n_rmarkdown_templates` | folders `inst/rmarkdown/templates/<name>/` with `template.yaml`, or `template.yml`, which RStudio reads too, and with `skeleton/skeleton.Rmd` |
 | `n_quarto_extensions` | folders anywhere under `inst/` with `_extension.yml` or `_extension.yaml` |
@@ -495,12 +495,13 @@ Whose a function is follows R's own search, in this order:
 2. A name that is an argument of a function around the call, or a variable of one, is left out. A
    variable counts from where it gets its value: `names <- names(x)` calls the `names` of base, and
    `for (t in x)` hides `t` in the loop and after it. A default finds what the body defines. A variable
-   that is plainly no function does not count, since R passes over it: a constant, a formula, `x[1]`, the
-   result of arithmetic, a comparison or logic, and what `c()`, `list()`, `paste()`, `paste0()`,
-   `data.frame()`, `matrix()`, `character()`, `numeric()`, `logical()`, `integer()`, `vector()` or
-   `new.env()` gives. The variable of a loop is none where the loop runs over constants, `1:n`,
-   `seq_len()` or `seq_along()`. The methods in `setRefClass(methods = list(...))` find each other. Those
-   added later by `A$methods()`, and those of the class it extends, are not followed.
+   that is plainly no function does not count, since R passes over it: a constant, a formula, `x[1]`,
+   the result of arithmetic, a comparison or logic (but not `!!x`, where rlang puts what `x` holds),
+   and what `c()`, `list()`, `paste()`, `paste0()`, `data.frame()`, `matrix()`, `character()`,
+   `numeric()`, `logical()`, `integer()`, `vector()` or `new.env()` gives. `names(t) <- v`, `dim(t) <-
+   v` and the like leave it one. The variable of a loop is none where the loop runs over constants,
+   `1:n`, `seq_len()` or `seq_along()`. The methods in `setRefClass(methods = list(...))` find each
+   other. Those added later by `A$methods()`, and those of the class it extends, are not followed.
 3. The package's own functions are left out: what the top level of the code assigns, also inside an
    `if`, by `assign()` or by `setGeneric()`. So is a name that `export()` lists and nothing defines,
    such as a function in `R/sysdata.rda`, unless a package that is imported whole may have it.
@@ -533,6 +534,11 @@ The calls that are left are counted under a null `package`, for one of two `reas
   is imported whole, and what such a package exports is not known here. This is so for a name of step 4
   when the package is imported later, and for a name of step 7 also when Depends names such a package.
   `could_be` gives the package where each of these names was found.
+
+The functions of methods are the exception: all but `new` and `show` count as calls of methods unless
+an import names them itself, since R found 2,234 of 2,274 such calls in 795 installed packages to be of
+methods, and the others were all `new` (rJava has its own) or `show` (Rcpp has). For the other packages
+of R the guess would be right for only 69 to 95 % of the calls, so those stay unknown.
 
 ```json
 {"rec":"external_call","package":null,"calls":4,"functions":{"head":1,"mutate":1,"sd":2},"reasons":{"may_be_masked":3,"not_found":1},"could_be":{"head":"utils","sd":"stats"}}

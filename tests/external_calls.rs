@@ -122,6 +122,14 @@ fn a_name_the_function_itself_has_is_left_out() {
         // A default is evaluated when the function has begun.
         "function(x, y = sd(x)) { sd <- function(z) z; y }",
         "function(x, y = sd(x)) { sd <- make(x); y }",
+        // What had the name before is changed, and may be a function.
+        "{ sd <- make(x); names(sd) <- y; sd(x) }",
+        "{ names(sd) <- y; sd <- 1; sd(x) }",
+        "{ sd <- 1; attr(sd, 'a') <- y; sd <- make(x); sd(x) }",
+        "{ sd <- make(x); g <- function() names(sd) <<- y; sd(x) }",
+        // rlang puts what y holds here.
+        "{ sd <- !!y; sd(x) }",
+        "{ sd <- !!y; environment(sd) <- x; sd(x) }",
         // One it uses in calling itself.
         "{ sd <- function(n) if (n > 0) sd(n - 1) }",
         "{ `sd<-` <- function(x, value) x; sd(x) <- 1 }",
@@ -159,6 +167,15 @@ fn a_name_the_function_does_not_have_is_counted() {
         "{ sd <- integer(3); sd(x) }",
         "{ sd <- vector('list', 3); sd(x) }",
         "{ sd <- new.env(); sd(x) }",
+        // It stays none with names and the like.
+        "{ sd <- c(x, y); names(sd) <- y; sd(x) }",
+        "{ sd <- 1; dim(sd) <- y; levels(sd) = y; sd(x) }",
+        "{ sd <- list(); y -> attr(sd, 'a'); sd(x) }",
+        "{ sd <- list(); names(attr(sd, 'a')) <- y; sd(x) }",
+        "{ sd <- list(); names(sd)[2] <- y; sd(x) }",
+        "{ names(sd) <- sd <- c(x, y); sd(x) }",
+        "{ sd <- c(x, y); g <- function() names(sd) <<- y; sd(x) }",
+        "for (sd in 1:3) { names(sd) <- y; sd(x) }",
         // A loop gives its variable a value when it begins, and here one that is no function.
         "{ sd(x); for (sd in x) y }",
         "for (sd in sd(x)) y",
@@ -207,6 +224,34 @@ fn what_the_code_defines_at_the_top_level_is_its_own() {
         names("", &format!("{values}f <- function(x) t(sd(nchar(x)))\n")),
         ["base c", "base data.frame", "base nchar", "base print", "base t", "stats sd"]
     );
+    // It may be given names later, and in another file.
+    let of_files = |files: &[(&str, &str)]| {
+        let (_, records) = of(&tree(&[&[("DESCRIPTION", DESC)], files].concat()), "release");
+        records.iter().map(|r| format!("{} {}", r["package"], r["functions"])).collect::<Vec<_>>()
+    };
+    let f = "f <- function(x) t(x)\n";
+    let base = [r#""base" {"c":2,"names<-":1,"t":1}"#];
+    assert_eq!(of_files(&[("R/a.R", &format!("t <- c(1, 2)\nnames(t) <- c(\"a\", \"b\")\n{f}"))]), base);
+    for (value, change) in [("R/a.R", "R/b.R"), ("R/b.R", "R/a.R")] {
+        let files = [(value, "t <- c(1, 2)\n"), (change, "names(t) <- c(\"a\", \"b\")\n"), ("R/c.R", f)];
+        assert_eq!(of_files(&files), base, "{value}");
+    }
+    // A function that is changed is one, and a copy of another package's is the package's own.
+    for value in ["", "t <- make()\n"] {
+        let all = of_files(&[("R/a.R", value), ("R/b.R", "environment(t) <- baseenv()\n"), ("R/c.R", f)]);
+        assert!(all.iter().all(|r| !r.contains("\"t\"")), "{value}: {all:?}");
+    }
+    // What a function does to it by <<- is the same from any file.
+    let g = "f <- function(x) c(t(x), sd(x))\n";
+    for (values, change, expected) in [
+        ("t <- sd <- c(1, 2)\n", "g <- function(y) names(t) <<- names(sd) <<- y\n", [r#""base" {"c":2,"names<-":2,"t":1}"#, r#""stats" {"sd":1}"#].as_slice()),
+        ("t <- sd <- NULL\n", "g <- function(y) t <<- sd <<- y\n", &[r#""base" {"c":1}"#]),
+    ] {
+        assert_eq!(of_files(&[("R/a.R", &format!("{values}{change}{g}"))]), expected);
+        for files in [[("R/a.R", values), ("R/b.R", change)], [("R/a.R", change), ("R/b.R", values)]] {
+            assert_eq!(of_files(&[&files[..], &[("R/c.R", g)]].concat()), expected, "{files:?}");
+        }
+    }
     // What local() makes stays there, and a value is no function.
     assert_eq!(names("", "local({\n  own <- function(x) x\n  own(1)\n})\nf <- function(x) own(x)\n"), ["base local", "? own"]);
     assert_eq!(names("", "own <- NULL\nf <- function(x) own(x)\n"), ["? own"]);
@@ -391,6 +436,34 @@ fn the_last_import_of_a_name_is_the_one_r_keeps() {
     assert_eq!(called("import(aaa, except = c(mutate))\n", "mutate(x)"), ["? mutate"]);
     // An export that no import can give is made by the package.
     assert_eq!(names("export(own)\nimport(aaa, except = own)\n", "f <- function(x) own(x)\n"), NONE);
+}
+
+#[test]
+fn a_function_of_methods_is_hardly_ever_masked() {
+    let code = "setMethod(x, y); as(x, y); slot(x, y) <- v; new(x); show(x); sd(x)";
+    let methods = ["methods as", "methods setMethod", "methods slot<-"];
+    let masked = [methods.as_slice(), &["? new", "? sd", "? show"]].concat();
+    for namespace in ["import(methods)\nimport(aaa)\n", "import(methods, aaa)\n", "import(aaa)\n", "importFrom(methods, setMethod, as, \"slot<-\", new, show)\nimport(aaa)\n"] {
+        assert_eq!(called(namespace, code), masked, "{namespace}");
+    }
+    let (_, records) = calls_in("import(methods)\nimport(aaa)\n", &format!("f <- function(x, y, v) {{\n  {code}\n}}\n"));
+    assert_eq!(records[1]["could_be"], json!({"new": "methods", "sd": "stats", "show": "methods"}));
+    assert_eq!(records[1]["reasons"], json!({"not_found": 0, "may_be_masked": 3}));
+    // The same where Depends attaches the package.
+    let desc = format!("{DESC}Depends: methods, aaa\n");
+    let (_, records) = of(&tree(&[("DESCRIPTION", &desc), ("R/a.R", "f <- function(x) setClass(new(x))\n")]), "release");
+    assert_eq!((&records[0]["functions"], &records[1]["functions"]), (&json!({"setClass": 1}), &json!({"new": 1})));
+    // No other package comes after methods here, so these two are known as well.
+    assert_eq!(called("import(aaa)\nimport(methods)\n", "new(x); show(x)"), ["methods new", "methods show"]);
+    // An import that names the function brings it, and so does one of R's own packages that has it.
+    assert_eq!(called("import(methods)\nimportFrom(aaa, setMethod)\n", "setMethod(x, y)"), ["aaa setMethod"]);
+    assert_eq!(called("importFrom(aaa, setMethod)\nimport(bbb)\n", "setMethod(x, y)"), ["? setMethod"]);
+    assert_eq!(called("import(methods)\nimport(stats4)\n", "show(x)"), ["stats4 show"]);
+    // R exports only what the package has or imports, so this one is not what R attaches.
+    assert_eq!(called("export(setMethod)\nimport(aaa)\n", "setMethod(x, y)"), ["? setMethod"]);
+    assert_eq!(called("export(setMethod)\nimport(methods, aaa)\n", "setMethod(x, y)"), ["methods setMethod"]);
+    // Under another name it is a name like any other.
+    assert_eq!(called("importFrom(methods, define = setMethod)\nimport(aaa)\n", "define(x, y)"), ["? define"]);
 }
 
 #[test]

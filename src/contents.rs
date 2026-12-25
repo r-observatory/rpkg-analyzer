@@ -64,17 +64,24 @@ pub fn contents(root: &Path, files: &[String]) -> Contents {
 }
 
 /// The folders under inst/ that shinyAppDir() in shiny 1.15.0 runs and that have a page to show: server.R
-/// with ui.R or www/index.html, or app.R. It takes the names of the files in any case. A folder with
-/// _server.yml is run by the package named there. Other packages have an app.R too, so that one counts
-/// only if it says shiny.
+/// with ui.R or www/index.html, or app.R. It takes these names in any case. A folder with _server.yml is
+/// run by the package named there. Other packages have an app.R too, so that one counts only if it says
+/// shiny.
 fn shiny_apps(root: &Path, files: &BTreeSet<&str>) -> Option<usize> {
     let split = files.iter().filter_map(|f| f.rsplit_once('/')).filter(|(dir, _)| *dir == "inst" || dir.starts_with("inst/"));
     let installed: BTreeMap<(&str, String), &str> = split.map(|(dir, name)| ((dir, name.to_lowercase()), name)).collect();
+    let page = "/www/index.html";
+    let with_page: BTreeSet<&str> = files
+        .iter()
+        .filter_map(|f| f.split_at_checked(f.len().checked_sub(page.len())?))
+        .filter(|(_, end)| end.eq_ignore_ascii_case(page))
+        .map(|(dir, _)| dir)
+        .collect();
     let app = |dir: &str| -> Option<bool> {
-        let has = |dir: &str, name: &str| installed.contains_key(&(dir, name.to_string()));
-        if has(dir, "_server.yml") {
+        let has = |name: &str| installed.contains_key(&(dir, name.to_string()));
+        if has("_server.yml") {
             Some(false)
-        } else if has(dir, "server.r") && (has(dir, "ui.r") || has(&format!("{dir}/www"), "index.html")) {
+        } else if has("server.r") && (has("ui.r") || with_page.contains(dir)) {
             Some(true)
         } else {
             match installed.get(&(dir, "app.r".to_string())) {
