@@ -337,6 +337,8 @@ mod tests {
         assert_eq!(rd_section(described, "3.0.0").as_deref(), Some("- `f()`: Now faster.\n- Label: Text."));
         let linked = "\\section{Changes in version 4.0.0}{\\itemize{\\item See \\href{https://example.org/x}{the site} and \\link[stats]{lm}.}}";
         assert_eq!(rd_section(linked, "4.0.0").as_deref(), Some("- See [the site](https://example.org/x) and lm."));
+        let percent = "\\section{Changes in version 5.0.0}{\\itemize{\\item The level is \\eqn{95%} now.\\item B.}}";
+        assert_eq!(rd_section(percent, "5.0.0").as_deref(), Some("- The level is 95% now.\n- B."));
     }
 
     #[test]

@@ -20,12 +20,15 @@ mod help_arguments;
 mod memory;
 mod news;
 mod rd_pages;
+mod rd_scan;
 mod rds;
 mod release_files;
 mod repo_practices;
 mod test_suite;
 mod tre;
 mod vignettes;
+
+use rd_scan::strip_rd_comments;
 
 #[global_allocator]
 static ALLOCATOR: memory::EndsRun = memory::EndsRun;
@@ -903,32 +906,6 @@ fn rd_brace_content(text: &str, after_open: usize) -> Option<(String, usize)> {
         i += 1;
     }
     None
-}
-
-/// Text with Rd `%` comments removed; an escaped `\%` stays.
-fn strip_rd_comments(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for line in text.split_inclusive('\n') {
-        let b = line.as_bytes();
-        let mut cut = line.len();
-        let mut j = 0;
-        while j < b.len() {
-            if b[j] == b'\\' {
-                j += 2;
-                continue;
-            }
-            if b[j] == b'%' {
-                cut = j;
-                break;
-            }
-            j += 1;
-        }
-        out.push_str(&line[..cut]);
-        if cut < line.len() && line.ends_with('\n') {
-            out.push('\n');
-        }
-    }
-    out
 }
 
 /// First \cmd{...} block in text.

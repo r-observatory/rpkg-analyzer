@@ -129,3 +129,31 @@ fn what_a_page_has_in_a_comment_is_not_counted() {
     assert_eq!(s["value_doc_rate"], 0.0);
     assert_eq!(s["references_coverage"], 0.5);
 }
+
+/// The figures of help pages that are read without their comments.
+fn help_figures(files: &[(&str, &str)]) -> [serde_json::Value; 4] {
+    let s = summary(&tree(files), "release");
+    ["undocumented_params_rate", "value_doc_rate", "references_coverage", "roxygen_doc_coverage"].map(|k| s[k].clone())
+}
+
+#[test]
+fn what_follows_a_percent_sign_in_an_equation_is_read() {
+    let page = r"\title{\eqn{95%}}\name{f}\alias{f}\usage{f(x)}\arguments{\item{x}{A.}}\value{\eqn{5%}}\references{A book.}";
+    let files = [("DESCRIPTION", DESC), ("NAMESPACE", "export(f)\n"), ("man/f.Rd", page)];
+    assert_eq!(help_figures(&files), [0.0, 1.0, 1.0, 1.0]);
+}
+
+#[test]
+fn a_percent_sign_that_begins_no_comment_hides_nothing_of_a_topic() {
+    let t = tree(&[
+        ("DESCRIPTION", DESC),
+        ("man/f.Rd", "\\name{f}\\title{\\eqn{5%}}\\docType{data}\\keyword{internal}\n"),
+        // The brace ends \examples, as an R comment runs to the end of its line.
+        ("man/g.Rd", "\\name{g}\n\\examples{\n# 5% of it }\n\\seealso{g(1)}\n"),
+    ]);
+    let s = summary(&t, "release");
+    assert_eq!(s["n_help_topics_internal"], 1);
+    assert_eq!(s["n_help_topics_data"], 1);
+    assert_eq!(s["rd_example_pages_empty"], 1);
+    assert_eq!(s["rd_example_pages_run"], 0);
+}
