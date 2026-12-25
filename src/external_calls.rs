@@ -54,10 +54,10 @@ impl Imports {
         }
     }
 
-    /// Adds one import(package, ...).
+    /// Adds one import(package, ...). These come from the last one up too.
     pub fn add_whole(&mut self, arguments: Node, src: &str) {
         let given = arguments_of(arguments, src).into_iter().filter(|(name, _)| name.as_deref() != Some("except"));
-        self.whole.extend(given.map(|(_, package)| package.unwrap_or_default()));
+        self.whole.extend(given.rev().map(|(_, package)| package.unwrap_or_default()));
     }
 
     /// Whether a function is imported by name and called `name` here.

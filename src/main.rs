@@ -2136,7 +2136,10 @@ fn called_name<'a>(n: &tree_sitter::Node, bytes: &'a [u8]) -> Option<&'a str> {
         "call" => return call_fn_name(n, bytes),
         "subset" => "[",
         "subset2" => "[[",
-        _ => n.child_by_field_name("operator")?.utf8_text(bytes).ok()?,
+        "binary_operator" | "unary_operator" | "extract_operator" | "namespace_operator" => {
+            n.child_by_field_name("operator")?.utf8_text(bytes).ok()?
+        }
+        _ => return None,
     };
     // What the parser makes of the others.
     match operator {
@@ -2150,6 +2153,9 @@ fn called_name<'a>(n: &tree_sitter::Node, bytes: &'a [u8]) -> Option<&'a str> {
 
 /// The two sides of an assignment: what is assigned to, and the value.
 fn assignment<'a>(n: tree_sitter::Node<'a>, bytes: &[u8]) -> Option<(tree_sitter::Node<'a>, tree_sitter::Node<'a>)> {
+    if n.kind() != "binary_operator" {
+        return None;
+    }
     let (lhs, rhs) = (n.child_by_field_name("lhs")?, n.child_by_field_name("rhs")?);
     match n.child_by_field_name("operator")?.utf8_text(bytes).ok()? {
         "<-" | "<<-" | "=" => Some((lhs, rhs)),
@@ -2891,6 +2897,7 @@ fn metrics_ast(
             let mut calls = BTreeSet::new();
             let mut native_calls = Vec::new();
             let mut deprecated = false;
+            let mut c = rhs.walk();
             let mut bst = vec![(rhs, true, false)];
             while let Some((n, taken, assigned)) = bst.pop() {
                 if let Some(cn) = called_name(&n, bytes) {
@@ -2916,7 +2923,6 @@ fn metrics_ast(
                     }
                 }
                 let target = assigned_part(n, assigned, bytes);
-                let mut c = n.walk();
                 for ch in n.children(&mut c) {
                     let is_target = target == Some(ch);
                     bst.push((ch, assigned || !is_target, is_target));

@@ -112,6 +112,8 @@ enum Step<'t> {
 struct File<'t> {
     src: &'t str,
     scopes: Vec<Scope<'t>>,
+    /// How many of the scopes are functions.
+    functions: usize,
 }
 
 impl<'t> File<'t> {
@@ -126,6 +128,7 @@ impl<'t> File<'t> {
     /// Closes the innermost scope. What it has no name for is the matter of the one around it.
     fn close(&mut self) {
         let mut closed = self.scopes.pop().expect("a scope is open");
+        self.functions -= usize::from(closed.is_function);
         closed.settle();
         let around = self.scope();
         // The larger of the two takes the other, so that deep code takes no longer.
@@ -146,11 +149,12 @@ impl RCode {
     /// Adds the code of one file of `package`. `on_call` is told the name of the function in each call,
     /// whichever package it is of.
     pub fn add(&mut self, tree: &Tree, src: &str, package: &str, imports: &Imports, on_call: &mut dyn FnMut(&str)) {
-        let mut file = File { src, scopes: vec![Scope::default()] };
+        let mut file = File { src, scopes: vec![Scope::default()], functions: 0 };
         let mut steps = vec![Step::Look { node: tree.root_node(), taken: true, assigned: false, symbol: false }];
         // The left side of the pipe whose right side comes next.
         let mut piped = None;
         let mut c = tree.walk();
+        let imports_syntax = imports.have_syntax();
         while let Some(step) = steps.pop() {
             let Step::Look { node: n, taken, assigned, mut symbol } = step else {
                 file.close();
@@ -159,7 +163,10 @@ impl RCode {
             let kind = n.kind();
             let piped_in = piped.take();
             if let Some(name) = called_name(&n, src.as_bytes()) {
-                self.count(n, name, taken, assigned, package, imports, &mut file);
+                // The package's own `+`, or that of base, does not count. One that is imported does.
+                if imports_syntax || !is_syntax(name) {
+                    self.count(n, name, taken, assigned, package, imports, &mut file);
+                }
                 if kind == "call" {
                     on_call(name);
                 }
@@ -167,6 +174,7 @@ impl RCode {
             match kind {
                 "function_definition" => {
                     file.scopes.push(Scope { is_function: true, ..Default::default() });
+                    file.functions += 1;
                     steps.push(Step::Close);
                 }
                 "parameter" | "for_statement" => {
@@ -177,7 +185,7 @@ impl RCode {
                 }
                 "call" => {
                     let call = Call { node: n, piped: piped_in };
-                    self.patterns.see_call(call, src, file.scopes.iter().any(|scope| scope.is_function));
+                    self.patterns.see_call(call, src, file.functions > 0);
                     symbol |= call.is(src, "base", &["quote", "bquote", "substitute", "expression"]);
                     if self.assign_by_name(call, &mut file) {
                         file.scopes.push(Scope::default());
@@ -201,13 +209,17 @@ impl RCode {
                 _ => {}
             }
             let target = assigned_part(n, assigned, src.as_bytes());
+            if kind == "namespace_operator" {
+                continue;
+            }
             // In `y ~ s(x, fx = T)` the T is a value.
             let is_value = |child: Node| child.kind() == "identifier" && kind == "argument" && n.child_by_field_name("name").is_some();
+            let has_names = matches!(kind, "argument" | "parameter" | "for_statement" | "extract_operator" | "call" | "subset" | "subset2");
             c.reset(n);
             let mut more = c.goto_first_child();
             while more {
                 let child = c.node();
-                if child.is_named() && !is_only_a_name(kind, c.field_name(), child) {
+                if child.is_named() && !(has_names && is_only_a_name(kind, c.field_name(), child)) {
                     let is_target = target == Some(child);
                     let symbol = symbol && !is_value(child);
                     steps.push(Step::Look { node: child, taken: assigned || !is_target, assigned: is_target, symbol });
@@ -238,10 +250,6 @@ impl RCode {
     fn count<'t>(
         &mut self, n: Node<'t>, name: &'t str, taken: bool, assigned: bool, package: &str, imports: &Imports, file: &mut File<'t>,
     ) {
-        // The package's own `+`, or that of base, does not count. One that is imported does.
-        if is_syntax(name) && !imports.have_syntax() {
-            return;
-        }
         let of = called_package(&n, file.src.as_bytes());
         if of == Some(package) {
             return;
@@ -323,7 +331,6 @@ impl RCode {
 fn is_only_a_name(parent: &str, field: Option<&str>, n: Node) -> bool {
     match (parent, field) {
         ("argument" | "parameter", Some("name")) | ("for_statement", Some("variable")) | ("extract_operator", Some("rhs")) => true,
-        ("namespace_operator", _) => true,
         ("call", Some("function")) => matches!(n.kind(), "identifier" | "string" | "namespace_operator"),
         // T$x and T[1] take a part of something that is not TRUE.
         ("extract_operator", _) | ("subset" | "subset2", Some("function")) => n.kind() == "identifier",
@@ -334,9 +341,12 @@ fn is_only_a_name(parent: &str, field: Option<&str>, n: Node) -> bool {
 /// Whether what `n` gives may be a function. False only where the code shows that it is none: a constant,
 /// a formula, a part taken with `[`, and what arithmetic, a comparison or logic makes.
 fn may_be_function(n: Node, bytes: &[u8]) -> bool {
-    let n = inside(n);
-    if let Some((_, value)) = assignment(n, bytes) {
-        return may_be_function(value, bytes);
+    let mut n = inside(n);
+    // The value of a <- b <- 1 is the last one. A chain is looked along from each of its assignments, so
+    // only so far.
+    for _ in 0..100 {
+        let Some((_, value)) = assignment(n, bytes) else { break };
+        n = inside(value);
     }
     match n.kind() {
         "true" | "false" | "null" | "na" | "inf" | "nan" | "integer" | "float" | "complex" | "string" | "subset" => false,

@@ -74,10 +74,8 @@ impl<'t> Call<'t> {
                 let fits = |formal: &str| if whole { formal == name } else { !name.is_empty() && formal.starts_with(name) };
                 // By the first pass a whole name is taken, so it is not among those a beginning can be of.
                 let at: Vec<usize> = (0..left.len()).filter(|i| fits(left[*i])).collect();
-                if at.len() == 1 && (whole || !formals.contains(&name)) {
-                    if left.remove(at[0]) == wanted {
-                        return found(value);
-                    }
+                if at.len() == 1 && (whole || !formals.contains(&name)) && left.remove(at[0]) == wanted {
+                    return found(value);
                 }
             }
         }

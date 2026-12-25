@@ -202,6 +202,10 @@ fn what_rs_own_packages_have_is_known() {
     // So importing one of them whole leaves nothing open.
     let code = "viewport(x); file_ext(x); sd(x); summary(x)";
     assert_eq!(called("import(grid, tools)\nimport(methods)\n", code), ["base summary", "grid viewport", "stats sd", "tools file_ext"]);
+    // Of two that have the name, R keeps the last, as modeltools does.
+    for namespace in ["import(stats)\nimport(stats4)\n", "import(stats, stats4)\n"] {
+        assert_eq!(called(namespace, "coef(x)"), ["stats4 coef"], "{namespace}");
+    }
     // It is found among the imports, before base.
     assert_eq!(called("import(stats4)\n", code), ["stats sd", "stats4 summary", "? file_ext", "? viewport"]);
 }
