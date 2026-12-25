@@ -6,7 +6,7 @@ args <- commandArgs(TRUE)
 out <- file(args[2], "w", encoding = "UTF-8")
 say <- function(...) writeLines(gsub("[\r\n]", " ", paste(..., sep = "\t")), out)
 heads <- function(e, own) {  # the names of the functions R calls to evaluate e, but for those of another package
-  found <- new.env(); none <- quote(expr = )
+  found <- new.env(); empty <- function(e, i) identical(e[[i]], quote(expr = ))
   add <- function(name) assign(name, TRUE, found)
   head_of <- function(f) {
     if (is.symbol(f) || is.character(f)) return(as.character(f)[1L])
@@ -18,14 +18,14 @@ heads <- function(e, own) {  # the names of the functions R calls to evaluate e,
     if (is.call(e)) {
       h <- head_of(e[[1L]]); if (length(h)) add(h) else if (is.call(e[[1L]])) walk(e[[1L]])
       if (length(e) == 3L && length(h) && h %in% c("<-", "=", "<<-")) { target(e[[2L]], TRUE); walk(e[[3L]]) }
-      else for (i in seq_along(e)[-1L]) if (!identical(e[[i]], none)) walk(e[[i]])
-    } else if (is.pairlist(e)) for (i in seq_along(e)) if (!identical(e[[i]], none)) walk(e[[i]])
+      else for (i in seq_along(e)[-1L]) if (!empty(e, i)) walk(e[[i]])
+    } else if (is.pairlist(e)) for (i in seq_along(e)) if (!empty(e, i)) walk(e[[i]])
   }
   target <- function(t, outer) {  # `g(f(x)) <- v` calls f, `g<-` and `f<-`
     if (!is.call(t)) return()
     h <- head_of(t[[1L]]); if (length(h)) { add(paste0(h, "<-")); if (!outer) add(h) } else if (is.call(t[[1L]])) walk(t[[1L]])
-    if (length(t) > 1L && !identical(t[[2L]], none)) target(t[[2L]], FALSE)
-    for (i in seq_along(t)) if (i >= 3L && !identical(t[[i]], none)) walk(t[[i]])
+    if (length(t) > 1L && !empty(t, 2L)) target(t[[2L]], FALSE)
+    for (i in seq_along(t)) if (i >= 3L && !empty(t, i)) walk(t[[i]])
   }
   walk(e)
   ls(found, all.names = TRUE)
@@ -56,6 +56,6 @@ for (package in sort(list.files(args[1]))) {
     }
   }
   names <- unique(vapply(defined, `[[`, "", 1L))
-  for (x in defined) for (to in intersect(tryCatch(heads(x[[2L]], own), error = function(e) character()), names)) say(package, "E", x[[1L]], to)
+  for (x in defined) for (to in intersect(heads(x[[2L]], own), names)) say(package, "E", x[[1L]], to)
 }
 close(out)
