@@ -2,14 +2,15 @@
 // which looks for the file.
 
 use regex::Regex;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::LazyLock;
 
 const ADDINS: &str = "inst/rstudio/addins.dcf";
 
 pub struct Contents {
-    pub shiny_apps: usize,
+    /// None when there is a file that may be an app and is no text.
+    pub shiny_apps: Option<usize>,
     pub htmlwidgets: usize,
     pub rmarkdown_templates: usize,
     pub quarto_extensions: usize,
@@ -31,7 +32,7 @@ pub fn contents(root: &Path, files: &[String]) -> Contents {
     };
 
     Contents {
-        shiny_apps: shiny_apps(files),
+        shiny_apps: shiny_apps(root, &all),
         // getDependency() in htmlwidgets 1.6.4 reads both files of a widget by its name.
         htmlwidgets: count(&|f| {
             let widget = f.strip_prefix("inst/htmlwidgets/").and_then(|f| f.strip_suffix(".yaml")).filter(|name| !name.contains('/'));
@@ -62,18 +63,31 @@ pub fn contents(root: &Path, files: &[String]) -> Contents {
     }
 }
 
-/// The folders under inst/ that shinyAppDir() in shiny 1.15.0 runs and that have a page to show: app.R,
-/// or server.R with ui.R or www/index.html. It takes the names in any case. A folder with _server.yml is
-/// run by the package named there.
-fn shiny_apps(files: &[String]) -> usize {
-    let installed: BTreeSet<String> = files.iter().filter(|f| f.starts_with("inst/")).map(|f| f.to_lowercase()).collect();
-    let dirs: BTreeSet<&str> = installed.iter().filter_map(|f| Some(f.rsplit_once('/')?.0)).collect();
-    let is_app = |dir: &&str| {
-        let has = |name: &str| installed.contains(&format!("{dir}/{name}"));
-        let is_whole = has("app.r") || has("server.r") && (has("ui.r") || has("www/index.html"));
-        is_whole && !has("_server.yml")
+/// The folders under inst/ that shinyAppDir() in shiny 1.15.0 runs and that have a page to show: server.R
+/// with ui.R or www/index.html, or app.R. It takes the names of the files in any case. A folder with
+/// _server.yml is run by the package named there. Other packages have an app.R too, so that one counts
+/// only if it says shiny.
+fn shiny_apps(root: &Path, files: &BTreeSet<&str>) -> Option<usize> {
+    let split = files.iter().filter_map(|f| f.rsplit_once('/')).filter(|(dir, _)| *dir == "inst" || dir.starts_with("inst/"));
+    let installed: BTreeMap<(&str, String), &str> = split.map(|(dir, name)| ((dir, name.to_lowercase()), name)).collect();
+    let app = |dir: &str| -> Option<bool> {
+        let has = |dir: &str, name: &str| installed.contains_key(&(dir, name.to_string()));
+        if has(dir, "_server.yml") {
+            Some(false)
+        } else if has(dir, "server.r") && (has(dir, "ui.r") || has(&format!("{dir}/www"), "index.html")) {
+            Some(true)
+        } else {
+            match installed.get(&(dir, "app.r".to_string())) {
+                Some(name) => crate::read(root, &format!("{dir}/{name}")).map(|text| text.to_lowercase().contains("shiny")),
+                None => Some(false),
+            }
+        }
     };
-    dirs.into_iter().filter(is_app).count()
+    let apps: BTreeMap<&str, Option<bool>> = installed.keys().map(|(dir, _)| *dir).collect::<BTreeSet<_>>().into_iter().map(|dir| (dir, app(dir))).collect();
+    // shiny sources the files in the folder R/ of an app.
+    let is_part = |dir: &str| dir.strip_suffix("/R").is_some_and(|around| apps.get(around) == Some(&Some(true)));
+    let apart: Option<Vec<bool>> = apps.iter().filter(|(dir, _)| !is_part(dir)).map(|(_, is_app)| *is_app).collect();
+    Some(apart?.into_iter().filter(|is_app| *is_app).count())
 }
 
 /// How many addins RStudio takes from the text: the AddinRegistry in its SessionRAddins.cpp reads what is

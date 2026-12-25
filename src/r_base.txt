@@ -1,0 +1,248 @@
+# Functions of base that are primitive, and those it has only since R 4.0.0 or later, by R's NEWS.
+# Made by ci/r-functions.R with R version 4.6.2 (2026-10-29).
+new %notin% 4.6.0
+new %||% 4.4.0
+new ...names 4.1.0
+new .S3method 4.0.0
+new .class2 4.0.0
+new .pretty 4.2.0
+new .rangeNum 4.4.0
+new Exec 4.4.0
+new R_compiled_by 4.3.0
+new Sys.setLanguage 4.2.0
+new Tailcall 4.4.0
+new activeBindingFunction 4.0.0
+new array2DF 4.3.0
+new balancePOSIXlt 4.3.0
+new chooseOpsMethod 4.3.0
+new declare 4.4.0
+new deparse1 4.0.0
+new globalCallingHandlers 4.0.0
+new gregexec 4.1.0
+new grepv 4.5.0
+new infoRDS 4.0.0
+new list2DF 4.0.0
+new marginSums 4.0.0
+new messageCondition 4.6.0
+new nameOfClass 4.3.0
+new numToBits 4.1.0
+new numToInts 4.1.0
+new plot 4.0.0
+new proportions 4.0.0
+new serverSocket 4.0.0
+new socketAccept 4.0.0
+new socketTimeout 4.0.0
+new sort_by 4.4.0
+new tryInvokeRestart 4.0.0
+new unCfillPOSIXlt 4.3.0
+new use 4.5.0
+primitive !
+primitive !=
+primitive $
+primitive $<-
+primitive %%
+primitive %*%
+primitive %/%
+primitive &
+primitive &&
+primitive (
+primitive *
+primitive +
+primitive -
+primitive ...elt
+primitive ...length
+primitive ...names
+primitive .C
+primitive .Call
+primitive .Call.graphics
+primitive .External
+primitive .External.graphics
+primitive .External2
+primitive .Fortran
+primitive .Internal
+primitive .Primitive
+primitive .cache_class
+primitive .class2
+primitive .isMethodsDispatchOn
+primitive .primTrace
+primitive .primUntrace
+primitive .subset
+primitive .subset2
+primitive /
+primitive :
+primitive ::
+primitive :::
+primitive <
+primitive <-
+primitive <<-
+primitive <=
+primitive =
+primitive ==
+primitive >
+primitive >=
+primitive @
+primitive @<-
+primitive Arg
+primitive Conj
+primitive Exec
+primitive Im
+primitive Mod
+primitive Re
+primitive Tailcall
+primitive UseMethod
+primitive [
+primitive [<-
+primitive [[
+primitive [[<-
+primitive ^
+primitive abs
+primitive acos
+primitive acosh
+primitive all
+primitive any
+primitive anyNA
+primitive as.call
+primitive as.character
+primitive as.complex
+primitive as.double
+primitive as.environment
+primitive as.integer
+primitive as.logical
+primitive as.numeric
+primitive as.raw
+primitive asin
+primitive asinh
+primitive atan
+primitive atanh
+primitive attr
+primitive attr<-
+primitive attributes
+primitive attributes<-
+primitive baseenv
+primitive break
+primitive browser
+primitive c
+primitive call
+primitive ceiling
+primitive class
+primitive class<-
+primitive cos
+primitive cosh
+primitive cospi
+primitive crossprod
+primitive cummax
+primitive cummin
+primitive cumprod
+primitive cumsum
+primitive declare
+primitive digamma
+primitive dim
+primitive dim<-
+primitive dimnames
+primitive dimnames<-
+primitive emptyenv
+primitive enc2native
+primitive enc2utf8
+primitive environment<-
+primitive exp
+primitive expm1
+primitive expression
+primitive floor
+primitive for
+primitive forceAndCall
+primitive function
+primitive gamma
+primitive gc.time
+primitive globalenv
+primitive if
+primitive interactive
+primitive invisible
+primitive is.array
+primitive is.atomic
+primitive is.call
+primitive is.character
+primitive is.complex
+primitive is.double
+primitive is.environment
+primitive is.expression
+primitive is.finite
+primitive is.function
+primitive is.infinite
+primitive is.integer
+primitive is.language
+primitive is.list
+primitive is.logical
+primitive is.matrix
+primitive is.na
+primitive is.name
+primitive is.nan
+primitive is.null
+primitive is.numeric
+primitive is.object
+primitive is.pairlist
+primitive is.raw
+primitive is.recursive
+primitive is.single
+primitive is.symbol
+primitive isS4
+primitive lazyLoadDBfetch
+primitive length
+primitive length<-
+primitive levels<-
+primitive lgamma
+primitive list
+primitive log
+primitive log10
+primitive log1p
+primitive log2
+primitive max
+primitive min
+primitive missing
+primitive names
+primitive names<-
+primitive nargs
+primitive next
+primitive nzchar
+primitive oldClass
+primitive oldClass<-
+primitive on.exit
+primitive pos.to.env
+primitive proc.time
+primitive prod
+primitive quote
+primitive range
+primitive rep
+primitive repeat
+primitive retracemem
+primitive return
+primitive round
+primitive seq.int
+primitive seq_along
+primitive seq_len
+primitive sign
+primitive signif
+primitive sin
+primitive sinh
+primitive sinpi
+primitive sqrt
+primitive standardGeneric
+primitive storage.mode<-
+primitive substitute
+primitive sum
+primitive switch
+primitive tan
+primitive tanh
+primitive tanpi
+primitive tcrossprod
+primitive tracemem
+primitive trigamma
+primitive trunc
+primitive unCfillPOSIXlt
+primitive unclass
+primitive untracemem
+primitive while
+primitive xtfrm
+primitive {
+primitive |
+primitive ||
+primitive ~

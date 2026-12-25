@@ -95,7 +95,7 @@ fn is_path_on_one_computer(path: &str) -> bool {
     PATH.is_match(path)
 }
 
-/// Whether an argument is `parse(text = )`, or a part of what it gives.
+/// Whether an argument is `parse(text = )`, or a part of what it gives. `parse(...)` may be another.
 fn is_parsed_text(argument: Argument, src: &str) -> bool {
     let Argument::Given(mut n) = argument else { return false };
     n = inside(n);
@@ -104,7 +104,10 @@ fn is_parsed_text(argument: Argument, src: &str) -> bool {
     }
     Call::of(n).is_some_and(|call| {
         call.is(src, "base", &["parse"])
-            && call.argument(src, &["file", "n", "text", "prompt", "keep.source", "srcfile", "encoding"], "text") != Argument::Missing
+            && matches!(
+                call.argument(src, &["file", "n", "text", "prompt", "keep.source", "srcfile", "encoding"], "text"),
+                Argument::Given(_)
+            )
     })
 }
 
