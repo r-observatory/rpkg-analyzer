@@ -16,9 +16,12 @@ mod cache;
 mod citation;
 mod cli;
 mod exports;
+mod external_calls;
 mod help_arguments;
 mod memory;
 mod news;
+mod r_call;
+mod r_code;
 mod rd_pages;
 mod rd_scan;
 mod rds;
@@ -340,6 +343,7 @@ struct Namespace {
     import_from: usize,
     imports_whole: usize,
     use_dyn_lib: usize,
+    imports: external_calls::Imports,
 }
 
 /// Walk the NAMESPACE AST and tally directive calls by their function name.
@@ -365,8 +369,14 @@ fn parse_namespace(src: &str, parser: &mut Parser) -> Namespace {
                     "S3method" => ns.s3_methods += 1,
                     "exportClasses" => ns.export_classes += 1,
                     "exportMethods" => ns.export_methods += 1,
-                    "importFrom" => ns.import_from += 1,
-                    "import" => ns.imports_whole += 1,
+                    "importFrom" | "importMethodsFrom" => {
+                        ns.import_from += usize::from(name == "importFrom");
+                        args.iter().for_each(|a| ns.imports.add_from(*a, src));
+                    }
+                    "import" => {
+                        ns.imports_whole += 1;
+                        args.iter().for_each(|a| ns.imports.add_whole(*a, src));
+                    }
                     "useDynLib" => ns.use_dyn_lib += 1,
                     _ => {}
                 }
@@ -2102,26 +2112,25 @@ struct Oo {
 }
 
 /// The name a symbol or a string gives, or either after `pkg::`, without its quotes or backticks.
-fn name_of(n: tree_sitter::Node, bytes: &[u8]) -> Option<String> {
+fn name_of<'a>(n: tree_sitter::Node, bytes: &'a [u8]) -> Option<&'a str> {
     let n = if n.kind() == "namespace_operator" { n.child_by_field_name("rhs")? } else { n };
-    let text = n.utf8_text(bytes).ok()?;
-    matches!(n.kind(), "identifier" | "string").then(|| unquoted(text).to_string())
+    matches!(n.kind(), "identifier" | "string").then(|| n.utf8_text(bytes).ok().map(unquoted))?
 }
 
-fn call_fn_name(call: &tree_sitter::Node, bytes: &[u8]) -> Option<String> {
+fn call_fn_name<'a>(call: &tree_sitter::Node, bytes: &'a [u8]) -> Option<&'a str> {
     name_of(call.child_by_field_name("function")?, bytes)
 }
 
-/// Whether the call is `pkg::name()` or `pkg:::name()` with a `pkg` that is not `package`.
-fn calls_another_package(call: &tree_sitter::Node, bytes: &[u8], package: &str) -> bool {
+/// The package a call names: `pkg` in `pkg::name()` and `pkg:::name()`.
+fn called_package<'a>(call: &tree_sitter::Node, bytes: &'a [u8]) -> Option<&'a str> {
     call.child_by_field_name("function")
         .filter(|f| f.kind() == "namespace_operator" && call.kind() == "call")
         .and_then(|f| f.child_by_field_name("lhs"))
-        .is_some_and(|pkg| pkg.utf8_text(bytes).is_ok_and(|name| unquoted(name) != package))
+        .and_then(|pkg| pkg.utf8_text(bytes).ok().map(unquoted))
 }
 
 /// The function R looks up to evaluate `n`: that of a call, or the one named as an operator is.
-fn called_name(n: &tree_sitter::Node, bytes: &[u8]) -> Option<String> {
+fn called_name<'a>(n: &tree_sitter::Node, bytes: &'a [u8]) -> Option<&'a str> {
     let operator = match n.kind() {
         "call" => return call_fn_name(n, bytes),
         "subset" => "[",
@@ -2130,11 +2139,11 @@ fn called_name(n: &tree_sitter::Node, bytes: &[u8]) -> Option<String> {
     };
     // What the parser makes of the others.
     match operator {
-        "->" => Some("<-".into()),
-        "->>" => Some("<<-".into()),
-        "**" => Some("^".into()),
+        "->" => Some("<-"),
+        "->>" => Some("<<-"),
+        "**" => Some("^"),
         "|>" => None,
-        _ => Some(operator.into()),
+        _ => Some(operator),
     }
 }
 
@@ -2388,7 +2397,7 @@ fn collect_src_function_names(root: &Path, files: &[String]) -> std::collections
 /// The R-visible routine name / symbol from the first argument of a native call.
 fn first_arg_symbol(args: tree_sitter::Node, bytes: &[u8]) -> Option<String> {
     let first = args.child_by_field_name("argument")?.child_by_field_name("value")?;
-    name_of(first, bytes).filter(|name| !name.is_empty())
+    name_of(first, bytes).filter(|name| !name.is_empty()).map(str::to_string)
 }
 
 struct NativeGraph {
@@ -2823,46 +2832,38 @@ fn unquoted(name: &str) -> &str {
     name.trim_matches(['"', '\'', '`'])
 }
 
-/// Each top-level function, the names the package's code defines, and its object systems.
+/// Each top-level function, the names the package's code defines, its object systems, and what else
+/// the code does.
 fn metrics_ast(
     root: &Path,
     files: &[String],
     rule: &exports::ExportRule,
     package: &str,
+    imports: &external_calls::Imports,
     parser: &mut Parser,
-) -> (Vec<FnStat>, std::collections::BTreeSet<String>, Oo) {
+) -> (Vec<FnStat>, std::collections::BTreeSet<String>, Oo, r_code::RCode) {
     let r_files = r_files(files);
     let mut fns = Vec::new();
     let mut defined = std::collections::BTreeSet::new();
     let mut oo = Oo::default();
+    let mut code = r_code::RCode::default();
     for f in &r_files {
         let Some(content) = read(root, f) else { continue };
         let Some(tree) = parser.parse(&content, None) else { continue };
         let bytes = content.as_bytes();
         let rootn = tree.root_node();
 
-        // OO kinds: scan every call in the file.
-        let mut st = vec![rootn];
-        while let Some(n) = st.pop() {
-            if n.kind() == "call" {
-                if let Some(name) = call_fn_name(&n, bytes) {
-                    match name.as_str() {
-                        "setClass" => oo.s4_classes += 1,
-                        "setGeneric" => oo.s4_generics += 1,
-                        "setMethod" => oo.s4_methods += 1,
-                        "setRefClass" => oo.rc_classes += 1,
-                        "R6Class" => oo.r6_classes += 1,
-                        "new_class" => oo.s7_classes += 1,
-                        "UseMethod" => oo.uses_usemethod = true,
-                        _ => {}
-                    }
-                }
-            }
-            let mut cur = n.walk();
-            for ch in n.children(&mut cur) {
-                st.push(ch);
-            }
-        }
+        // The calls to other packages, and the object systems from every call in the file.
+        code.add(&tree, &content, package, imports, &mut |name| match name {
+            "setClass" => oo.s4_classes += 1,
+            "setGeneric" => oo.s4_generics += 1,
+            "setMethod" => oo.s4_methods += 1,
+            "setRefClass" => oo.rc_classes += 1,
+            "R6Class" => oo.r6_classes += 1,
+            "new_class" => oo.s7_classes += 1,
+            "UseMethod" => oo.uses_usemethod = true,
+            _ => {}
+        });
 
         // Per-function: top-level `name <- function(...)` assignments.
         let mut cur = rootn.walk();
@@ -2893,7 +2894,7 @@ fn metrics_ast(
             while let Some((n, taken, assigned)) = bst.pop() {
                 if let Some(cn) = called_name(&n, bytes) {
                     // a native call also carries its routine symbol (the R->C bridge)
-                    if matches!(cn.as_str(), ".Call" | ".C" | ".Fortran" | ".External" | ".External2") {
+                    if matches!(cn, ".Call" | ".C" | ".Fortran" | ".External" | ".External2") {
                         if let Some(args) = n.child_by_field_name("arguments") {
                             if let Some(sym) = first_arg_symbol(args, bytes) {
                                 native_calls.push(sym);
@@ -2901,15 +2902,15 @@ fn metrics_ast(
                         }
                     }
                     deprecated |= matches!(
-                        cn.as_str(),
+                        cn,
                         ".Deprecated" | ".Defunct" | "deprecate_soft" | "deprecate_warn" | "deprecate_stop"
                     );
-                    if !calls_another_package(&n, bytes, package) {
+                    if called_package(&n, bytes).is_none_or(|pkg| pkg == package) {
                         if assigned {
                             calls.insert(format!("{cn}<-"));
                         }
                         if taken {
-                            calls.insert(cn);
+                            calls.insert(cn.to_string());
                         }
                     }
                 }
@@ -2936,7 +2937,7 @@ fn metrics_ast(
             });
         }
     }
-    (fns, defined, oo)
+    (fns, defined, oo, code)
 }
 
 // ---- per-subdir whitespace / comment metrics --------------------------------
@@ -3684,7 +3685,8 @@ fn run() {
     let rule = exports::ExportRule::new(&ns.exports, &ns.patterns);
 
     // AST-derived per-function stats + OO kinds (new v2 metrics).
-    let (fn_stats, defined, oo) = metrics_ast(&root, &files, &rule, &package, &mut parser);
+    let (fn_stats, defined, oo, r_code) = metrics_ast(&root, &files, &rule, &package, &ns.imports, &mut parser);
+    let ext = external_calls::ExternalCalls::new(&r_code, &package, &ns.imports, &dep_names(&get("Depends")), &ns.exports);
     let exported = rule.exported(&ns.exports, &defined);
     let funcs = metrics_functions(&root, &files, exported.as_deref(), &fn_stats, &rule, has_ns, &package);
     // Without the whole list the help and test measures have no figure, which is what they give
@@ -4003,6 +4005,9 @@ fn run() {
         "n_library_calls_in_r": in_r_code(n_library_calls),
         "n_internal_calls": in_r_code(n_internal_calls),
         "n_global_assign": in_r_code(n_global_assign),
+        "n_external_packages_called": in_r_code(ext.n_packages()),
+        "n_external_calls": in_r_code(ext.n_calls()),
+        "n_external_calls_unknown": in_r_code(ext.n_unknown()),
         "n_s4_classes": oo.s4_classes,
         "n_s4_generics": oo.s4_generics,
         "n_s4_methods": oo.s4_methods,
@@ -4154,6 +4159,9 @@ fn run() {
                     serde_json::json!({"rec": "call_edge", "graph": graph, "from": from, "to": to})
                 );
             }
+        }
+        for rec in ext.records() {
+            println!("{rec}");
         }
     }
     // Full parsed DESCRIPTION as a raw intermediate: every field is preserved,

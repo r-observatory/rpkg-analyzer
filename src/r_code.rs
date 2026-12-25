@@ -1,0 +1,295 @@
+// One walk over the parsed R code of a package, for what depends on the names a function has of its
+// own: which functions the code calls by name, and the use of T and F.
+
+use crate::external_calls::{Imports, is_syntax};
+use crate::r_call::{Argument, Call, inside, operator, text_of};
+use crate::{assigned_part, assignment, called_name, called_package, unquoted};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use tree_sitter::{Node, Tree};
+
+/// What the R code of a package does, all its files together.
+#[derive(Default)]
+pub struct RCode {
+    /// How often each function is called by its name alone. A name the function around the call has
+    /// itself, as an argument or a variable, is left out.
+    pub by_name: HashMap<String, i64>,
+    /// How often each function is called as `package::name()`, by package, without the package's own.
+    pub by_package: BTreeMap<String, BTreeMap<String, i64>>,
+    /// The names the code defines in the namespace, but for those that are plainly no function.
+    pub own: HashSet<String>,
+    /// The names it assigns to somewhere else, by `<<-` or assign().
+    pub made: HashSet<String>,
+}
+
+/// From which byte of the file a name stands for a value, and for one that may be a function.
+#[derive(Clone, Copy)]
+struct Bound {
+    value: usize,
+    function: usize,
+}
+
+const NEVER: usize = usize::MAX;
+
+/// The names of one function, or of the top level of a file, and what waits for them to be known.
+#[derive(Default)]
+struct Scope<'t> {
+    bound: HashMap<&'t str, Bound>,
+    /// The functions called in it, and where.
+    calls: Vec<(Cow<'t, str>, usize)>,
+    /// The functions called in the functions inside it, and how often. They run later, so where the
+    /// scope defines a name does not matter to them.
+    inner: HashMap<Cow<'t, str>, i64>,
+    /// The names the functions inside it assign to by `<<-`.
+    outward: Vec<&'t str>,
+}
+
+impl<'t> Scope<'t> {
+    fn bind(&mut self, name: &'t str, at: usize, may_be_function: bool) {
+        let bound = self.bound.entry(name).or_insert(Bound { value: NEVER, function: NEVER });
+        bound.value = bound.value.min(at);
+        if may_be_function {
+            bound.function = bound.function.min(at);
+        }
+    }
+
+    /// Leaves in `inner` every call in the scope that is not of a function the scope has, and in
+    /// `outward` every name it does not have.
+    fn settle(&mut self) {
+        let Scope { bound, calls, inner, outward } = self;
+        outward.retain(|name| match bound.get_mut(name) {
+            Some(bound) => {
+                bound.function = 0;
+                false
+            }
+            None => true,
+        });
+        for (name, bound) in bound.iter() {
+            if bound.function < NEVER {
+                inner.remove(*name);
+            }
+        }
+        for (name, at) in calls.drain(..) {
+            if bound.get(&*name).is_none_or(|bound| bound.function > at) {
+                *inner.entry(name).or_default() += 1;
+            }
+        }
+    }
+}
+
+/// What the walk does next.
+enum Step<'t> {
+    /// Look at a part of the code. R evaluates `g(f(x)) <- v` as calls of f, `g<-` and `f<-`, so each part
+    /// goes with whether its value is taken and whether it is assigned to.
+    Look { node: Node<'t>, taken: bool, assigned: bool },
+    /// Close the innermost scope.
+    Close,
+}
+
+/// One file, and the scopes open where the walk is in it. The first is the top level.
+struct File<'t> {
+    src: &'t str,
+    scopes: Vec<Scope<'t>>,
+}
+
+impl<'t> File<'t> {
+    fn scope(&mut self) -> &mut Scope<'t> {
+        self.scopes.last_mut().expect("the top level is open to the end")
+    }
+
+    fn name(&self, n: Node<'t>) -> &'t str {
+        unquoted(&self.src[n.byte_range()])
+    }
+
+    /// Closes the innermost scope. What it has no name for is the matter of the one around it.
+    fn close(&mut self) {
+        let mut closed = self.scopes.pop().expect("a scope is open");
+        closed.settle();
+        let around = self.scope();
+        // The larger of the two takes the other, so that deep code takes no longer.
+        if closed.inner.len() > around.inner.len() {
+            std::mem::swap(&mut closed.inner, &mut around.inner);
+        }
+        for (name, n) in closed.inner {
+            *around.inner.entry(name).or_default() += n;
+        }
+        around.outward.append(&mut closed.outward);
+    }
+}
+
+impl RCode {
+    /// Adds the code of one file of `package`. `on_call` is told the name of the function in each call,
+    /// whichever package it is of.
+    pub fn add(&mut self, tree: &Tree, src: &str, package: &str, imports: &Imports, on_call: &mut dyn FnMut(&str)) {
+        let mut file = File { src, scopes: vec![Scope::default()] };
+        let mut steps = vec![Step::Look { node: tree.root_node(), taken: true, assigned: false }];
+        // The left side of the pipe whose right side comes next.
+        let mut piped = None;
+        let mut c = tree.walk();
+        while let Some(step) = steps.pop() {
+            let Step::Look { node: n, taken, assigned } = step else {
+                file.close();
+                continue;
+            };
+            let kind = n.kind();
+            let piped_in = piped.take();
+            if let Some(name) = called_name(&n, src.as_bytes()) {
+                self.count(n, name, taken, assigned, package, imports, &mut file);
+                if kind == "call" {
+                    on_call(name);
+                }
+            }
+            match kind {
+                "function_definition" => {
+                    file.scopes.push(Scope::default());
+                    steps.push(Step::Close);
+                }
+                "parameter" | "for_statement" => {
+                    let variable = n.child_by_field_name(if kind == "parameter" { "name" } else { "variable" });
+                    if let Some(name) = variable.map(|v| file.name(v)) {
+                        file.scope().bind(name, 0, true);
+                    }
+                }
+                "call" => {
+                    let call = Call { node: n, piped: piped_in };
+                    if self.assign_by_name(call, &mut file) {
+                        file.scopes.push(Scope::default());
+                        steps.push(Step::Close);
+                    }
+                }
+                "binary_operator" => {
+                    self.assign(n, &mut file);
+                    piped = n.child_by_field_name("lhs").filter(|_| operator(n) == "|>");
+                }
+                _ => {}
+            }
+            let target = assigned_part(n, assigned, src.as_bytes());
+            c.reset(n);
+            let mut more = c.goto_first_child();
+            while more {
+                let child = c.node();
+                if child.is_named() && !is_only_a_name(kind, c.field_name(), child) {
+                    let is_target = target == Some(child);
+                    steps.push(Step::Look { node: child, taken: assigned || !is_target, assigned: is_target });
+                }
+                more = c.goto_next_sibling();
+            }
+        }
+        let mut top = file.scopes.pop().expect("the top level");
+        top.settle();
+        for (name, n) in top.inner {
+            *self.by_name.entry(name.into_owned()).or_default() += n;
+        }
+        self.own.extend(top.bound.iter().filter(|(_, bound)| bound.function < NEVER).map(|(name, _)| name.to_string()));
+        self.made.extend(top.outward.into_iter().map(str::to_string));
+    }
+
+    /// Counts the function `name` that evaluating `n` calls.
+    #[allow(clippy::too_many_arguments)]
+    fn count<'t>(
+        &mut self, n: Node<'t>, name: &'t str, taken: bool, assigned: bool, package: &str, imports: &Imports, file: &mut File<'t>,
+    ) {
+        // The package's own `+`, or that of base, does not count. One that is imported does.
+        if is_syntax(name) && !imports.have_syntax() {
+            return;
+        }
+        let of = called_package(&n, file.src.as_bytes());
+        if of == Some(package) {
+            return;
+        }
+        let replacement = assigned.then(|| Cow::Owned(format!("{name}<-")));
+        for name in replacement.into_iter().chain(taken.then_some(Cow::Borrowed(name))) {
+            if let Some(of) = of {
+                let functions = self.by_package.entry(of.to_string()).or_default();
+                *functions.entry(name.into_owned()).or_default() += 1;
+            } else if !is_syntax(&name) || imports.has(&name) {
+                file.scope().calls.push((name, n.start_byte()));
+            }
+        }
+    }
+
+    /// Gives a name to what `n` assigns, if it is an assignment.
+    fn assign<'t>(&mut self, n: Node<'t>, file: &mut File<'t>) {
+        let bytes = file.src.as_bytes();
+        let Some((target, value)) = assignment(n, bytes) else { return };
+        // names(x[1]) <- v gives x another value. f(x) <- v can leave it a function and x[1] <- v cannot.
+        let mut variable = target;
+        let mut may_be_function = may_be_function(value, bytes);
+        while let Some(part) = assigned_part(variable, true, bytes) {
+            may_be_function = (variable == target || may_be_function) && matches!(variable.kind(), "call" | "arguments" | "argument");
+            variable = part;
+        }
+        if !(variable.kind() == "identifier" || variable == target && variable.kind() == "string") {
+            return;
+        }
+        let name = file.name(variable);
+        if matches!(operator(n), "<<-" | "->>") {
+            self.assign_outside(name, may_be_function, file);
+        } else {
+            file.scope().bind(name, n.end_byte(), may_be_function);
+        }
+    }
+
+    /// Gives a name to a value that is assigned from inside a function to what is around it.
+    fn assign_outside<'t>(&mut self, name: &'t str, may_be_function: bool, file: &mut File<'t>) {
+        if !may_be_function {
+            return;
+        }
+        match file.scopes.len().checked_sub(2) {
+            Some(around) => file.scopes[around].outward.push(name),
+            None => {
+                self.made.insert(name.to_string());
+            }
+        }
+    }
+
+    /// Does what `assign` does for the functions that give a name to something. True when the call is
+    /// one of local(), whose code has names of its own.
+    fn assign_by_name<'t>(&mut self, call: Call<'t>, file: &mut File<'t>) -> bool {
+        let src = file.src;
+        let place = if call.is(src, "base", &["assign"]) {
+            ["x", "value", "pos", "envir", "inherits", "immediate"].as_slice()
+        } else if call.is(src, "base", &["delayedAssign"]) {
+            ["x", "value", "eval.env", "assign.env"].as_slice()
+        } else {
+            if call.is(src, "methods", &["setGeneric"]) {
+                self.own.extend(text_of(call.argument(src, &["name", "def"], "name"), src).map(str::to_string));
+            }
+            return call.is(src, "base", &["local"]);
+        };
+        let value = |name| call.argument(src, place, name);
+        let Some(name) = text_of(value("x"), src) else { return false };
+        let may_be_function = !matches!(value("value"), Argument::Given(n) if !may_be_function(n, src.as_bytes()));
+        let is_here = ["pos", "envir", "assign.env"].iter().all(|place| value(place) == Argument::Missing);
+        if is_here {
+            file.scope().bind(name, call.node.end_byte(), may_be_function);
+        } else if may_be_function {
+            self.made.insert(name.to_string());
+        }
+        false
+    }
+}
+
+/// Whether the code around `n` has it as a name, and not as something to evaluate.
+fn is_only_a_name(parent: &str, field: Option<&str>, n: Node) -> bool {
+    match (parent, field) {
+        ("argument" | "parameter", Some("name")) | ("for_statement", Some("variable")) | ("extract_operator", Some("rhs")) => true,
+        ("namespace_operator", _) => true,
+        ("call", Some("function")) => matches!(n.kind(), "identifier" | "string" | "namespace_operator"),
+        _ => false,
+    }
+}
+
+/// Whether what `n` gives may be a function. False only where the code shows that it is none: a constant,
+/// a formula, a part taken with `[`, and what arithmetic, a comparison or logic makes.
+fn may_be_function(n: Node, bytes: &[u8]) -> bool {
+    let n = inside(n);
+    if let Some((_, value)) = assignment(n, bytes) {
+        return may_be_function(value, bytes);
+    }
+    match n.kind() {
+        "true" | "false" | "null" | "na" | "inf" | "nan" | "integer" | "float" | "complex" | "string" | "subset" => false,
+        "unary_operator" | "binary_operator" => !is_syntax(operator(n)),
+        _ => true,
+    }
+}

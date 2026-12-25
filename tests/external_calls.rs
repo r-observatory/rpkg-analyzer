@@ -1,0 +1,322 @@
+// Which functions of other packages the R code calls: whose a name is, as R looks it up, and what is
+// not known.
+mod common;
+use common::*;
+use serde_json::{json, Value};
+
+/// The summary and the external_call records of a package with this NAMESPACE and this R code.
+fn calls_in(namespace: &str, r: &str) -> (Value, Vec<Value>) {
+    of(&tree(&[("DESCRIPTION", DESC), ("NAMESPACE", namespace), ("R/a.R", r)]), "release")
+}
+
+fn of(t: &Tree, kind: &str) -> (Value, Vec<Value>) {
+    let records = records(t, kind);
+    (records[0].clone(), records.into_iter().filter(|r| r["rec"] == "external_call").collect())
+}
+
+/// `package name` and how often, for each function; `? name` where the package is not known.
+fn counted(namespace: &str, r: &str) -> Vec<(String, i64)> {
+    let (_, records) = calls_in(namespace, r);
+    let mut all = Vec::new();
+    for r in &records {
+        let package = r["package"].as_str().unwrap_or("?");
+        for (name, n) in r["functions"].as_object().expect("functions") {
+            all.push((format!("{package} {name}"), n.as_i64().expect("a count")));
+        }
+    }
+    all
+}
+
+/// The functions `code` calls, in the body of a function with the arguments x, y and v.
+fn called(namespace: &str, code: &str) -> Vec<String> {
+    names(namespace, &format!("caller <- function(x, y, v) {{\n  {code}\n}}\n"))
+}
+
+fn names(namespace: &str, r: &str) -> Vec<String> {
+    counted(namespace, r).into_iter().map(|(name, _)| name).collect()
+}
+
+const NONE: [&str; 0] = [];
+
+#[test]
+fn a_line_for_each_package_called_and_one_for_what_is_not_known() {
+    let (s, records) = calls_in(
+        "importFrom(dplyr, filter, mutate)\nimportFrom(rlang, \"%||%\")\n",
+        "f <- function(x) {\n\
+         \x20 y <- mutate(filter(x, a > 1), b = 2)\n\
+         \x20 y <- mutate(y, c = 3)\n\
+         \x20 zoo::rollmean(helper(y), 3) %||% mystery(y)\n\
+         }\n\
+         helper <- function(x) median(paste(x))\n\
+         mutate(cars)\n",
+    );
+    assert_eq!(
+        records,
+        [
+            json!({"rec": "external_call", "package": "base", "calls": 1, "functions": {"paste": 1}}),
+            json!({"rec": "external_call", "package": "dplyr", "calls": 4, "functions": {"filter": 1, "mutate": 3}}),
+            json!({"rec": "external_call", "package": "rlang", "calls": 1, "functions": {"%||%": 1}}),
+            json!({"rec": "external_call", "package": "stats", "calls": 1, "functions": {"median": 1}}),
+            json!({"rec": "external_call", "package": "zoo", "calls": 1, "functions": {"rollmean": 1}}),
+            json!({"rec": "external_call", "package": null, "calls": 1, "functions": {"mystery": 1},
+                   "reasons": {"not_found": 1, "may_be_masked": 0}, "could_be": {}}),
+        ]
+    );
+    assert_eq!(s["n_external_packages_called"], 5);
+    assert_eq!(s["n_external_calls"], 9);
+    assert_eq!(s["n_external_calls_unknown"], 1);
+}
+
+#[test]
+fn a_function_is_looked_up_where_r_looks() {
+    // The package's own comes before an import, an import before base, and base before stats.
+    let namespace = "importFrom(other, sd, paste, own)\n";
+    let r = "own <- function(x) 1\nmedian <- function(x) 2\nf <- function(x) {\n  own(x); median(x); paste(x); sd(x); nchar(x); var(x)\n}\n";
+    assert_eq!(names(namespace, r), ["base nchar", "other paste", "other sd", "stats var"]);
+    // A function of each package R attaches, and of one it does not.
+    let code = "var(x); abline(x); pdf(x); head(x); slot(x, y); file_ext(x)";
+    assert_eq!(called("", code), ["grDevices pdf", "graphics abline", "methods slot", "stats var", "utils head", "? file_ext"]);
+}
+
+#[test]
+fn a_call_by_the_name_of_its_package_is_its_own() {
+    assert_eq!(called("", "fixpkg::f(x); fixpkg:::g(x); \"fixpkg\"::h(x)"), NONE);
+    assert_eq!(called("", "a::f(x); a:::g(x); `a`::`h`(x); \"a\"::\"i\"(x); a::j(x) <- v"), ["a f", "a g", "a h", "a i", "a j<-"]);
+    // Even where the package or the function has the name.
+    assert_eq!(names("importFrom(b, f)", "f <- function(f) a::f(f)\n"), ["a f"]);
+    // What is taken out of a package and called has no name of its own.
+    assert_eq!(called("", "R6::R6Class$new(x); x$f(y); x@g(y); x[[1]](y); (function(z) z)(x)"), NONE);
+}
+
+#[test]
+fn an_import_counts_under_the_name_it_has_at_home() {
+    let namespace = "importFrom(plyr, plyr_mutate = mutate, \"arrange\", `desc`)\nif (TRUE) importFrom(\"rlang\", set_attrs = \"attrs<-\")\n";
+    let code = "plyr_mutate(x); mutate(x); arrange(x); desc(x); set_attrs(x)";
+    assert_eq!(called(namespace, code), ["plyr arrange", "plyr desc", "plyr mutate", "rlang attrs<-", "? mutate"]);
+    // Methods come with the function they are methods of. The last import of a name is the one R keeps.
+    assert_eq!(called("importMethodsFrom(IRanges, start)\nimportFrom(a, g)\nimportFrom(b, g)\n", "start(x); g(x)"), ["IRanges start", "b g"]);
+}
+
+#[test]
+fn a_name_the_function_itself_has_is_left_out() {
+    for code in [
+        "function(sd) sd(x)",
+        "function(sd = NULL) sd(x)",
+        "\\(sd) lapply(x, function(i) { sd(i) })",
+        "{ sd <- function(x) 1; sd(x) }",
+        "{ sd = match.fun(x); sd(x) }",
+        "{ match.fun(x) -> sd; sd(x) }",
+        "{ 'sd' <- make(x); sd(x) }",
+        "{ `sd` <- make(x); `sd`(x) }",
+        "{ assign('sd', make(x)); sd(x) }",
+        "{ other <- sd <- make(x); sd(x) }",
+        "{ environment(sd) <- x; sd(x) }",
+        "for (sd in x) sd(x)",
+        // A function defined before the variable is called after it.
+        "{ g <- function() sd(x); sd <- make(x); g() }",
+        "{ sd <- NULL; g <- function() sd <<- make(x); g(); sd(x) }",
+        // One it uses in calling itself.
+        "{ sd <- function(n) if (n > 0) sd(n - 1) }",
+        "{ `sd<-` <- function(x, value) x; sd(x) <- 1 }",
+    ] {
+        let called = called("", code);
+        assert!(called.iter().all(|name| !name.contains("sd")), "{code}: {called:?}");
+    }
+}
+
+#[test]
+fn a_name_the_function_does_not_have_is_counted() {
+    for code in [
+        // Not yet, where the function is called for the value.
+        "{ sd <- sd(x) }",
+        "{ sd(x); sd <- make(x) }",
+        // R passes over what is no function.
+        "{ sd <- 1; sd(x) }",
+        "{ sd <- NULL; sd(x) }",
+        "{ sd <- -x + 1; sd(x) }",
+        "{ sd <- y[1]; sd(x) }",
+        "{ sd[1] <- y; sd(x) }",
+        // One of another function.
+        "{ function(sd) 1; sd(x) }",
+        "{ g <- function() { sd <- make(x) }; sd(x) }",
+        "{ sd$a <- 1; x$sd <- make(x); f(sd = 1); sd(x) }",
+        "function(y) { sd == 1; sd(y) }",
+    ] {
+        let called = called("", code);
+        assert!(called.contains(&"stats sd".to_string()), "{code}: {called:?}");
+    }
+    // The name of the argument is no call, and the function's replacement is another function.
+    assert_eq!(called("", "{ sd <- make(x); sd(x) <- 1 }"), ["? make", "? sd<-"]);
+}
+
+#[test]
+fn what_the_code_defines_at_the_top_level_is_its_own() {
+    for r in [
+        "own <- function(x) x\n",
+        "own <- Vectorize(function(x) x)\n",
+        "if (getRversion() < \"4.0.0\") {\n  own <- function(x) x\n}\n",
+        "setGeneric(\"own\", function(x) standardGeneric(\"own\"))\n",
+        "setGeneric(def = function(x) standardGeneric(\"own\"), name = \"own\")\n",
+        "assign(\"own\", make())\n",
+        "own <- NULL\nload <- function() own <<- make()\n",
+        // Not in the namespace, but nothing of another package either.
+        "load <- function() own <<- make()\n",
+        "load <- function() assign(\"own\", make(), envir = topenv())\n",
+    ] {
+        let all = names("", &format!("{r}f <- function(x) own(x)\n"));
+        assert!(all.iter().all(|name| !name.ends_with("own")), "{r}: {all:?}");
+    }
+    // What local() makes stays there, and a value is no function.
+    assert_eq!(names("", "local({\n  own <- function(x) x\n  own(1)\n})\nf <- function(x) own(x)\n"), ["base local", "? own"]);
+    assert_eq!(names("", "own <- NULL\nf <- function(x) own(x)\n"), ["? own"]);
+    // An export that is defined nowhere in the code, such as one from R/sysdata.rda.
+    assert_eq!(names("export(own)\n", "f <- function(x) own(x)\n"), NONE);
+    assert_eq!(names("export(own)\nimport(a)\n", "f <- function(x) own(x)\n"), ["? own"]);
+}
+
+#[test]
+fn a_package_imported_whole_may_have_the_name() {
+    let r = "f <- function(x) {\n  mutate(x); sd(x); sd(x); head(x); paste(x); arrange(x); a::sd(x)\n}\n";
+    let unknown = |namespace: &str| {
+        let (s, records) = calls_in(namespace, r);
+        let last = records.last().expect("a record").clone();
+        assert_eq!(s["n_external_calls_unknown"], last["calls"]);
+        last
+    };
+    let last = unknown("import(dplyr)\nimportFrom(plyr, arrange)\n");
+    assert_eq!(
+        last,
+        json!({"rec": "external_call", "package": null, "calls": 4, "functions": {"mutate": 1, "sd": 2, "head": 1},
+               "reasons": {"not_found": 1, "may_be_masked": 3}, "could_be": {"sd": "stats", "head": "utils"}})
+    );
+    // base stays base, and what is imported by name is known.
+    assert_eq!(names("import(dplyr)\nimportFrom(plyr, arrange)\n", r)[..3], ["a sd", "base paste", "plyr arrange"]);
+    for namespace in ["import(stats, dplyr)", "import(dplyr, except = c(filter))", "import(\"dplyr\")"] {
+        assert_eq!(unknown(namespace)["functions"]["mutate"], 1, "{namespace}");
+        assert_eq!(unknown(namespace)["could_be"]["head"], "utils", "{namespace}");
+    }
+}
+
+#[test]
+fn what_rs_own_packages_have_is_known() {
+    // So importing one of them whole leaves nothing open.
+    let code = "viewport(x); file_ext(x); sd(x); summary(x)";
+    assert_eq!(called("import(grid, tools)\nimport(methods)\n", code), ["base summary", "grid viewport", "stats sd", "tools file_ext"]);
+    // It is found among the imports, before base.
+    assert_eq!(called("import(stats4)\n", code), ["stats sd", "stats4 summary", "? file_ext", "? viewport"]);
+}
+
+#[test]
+fn a_package_attached_by_depends_may_have_the_name_too() {
+    let with = |depends: &str| {
+        let desc = format!("{DESC}Depends: {depends}\n");
+        let (_, records) = of(&tree(&[("DESCRIPTION", &desc), ("R/a.R", "f <- function(x) sd(viewport(paste(x)))\n")]), "release");
+        records.iter().map(|r| format!("{} {}", r["package"], r["functions"])).collect::<Vec<_>>()
+    };
+    assert_eq!(with("R (>= 3.5), methods"), [r#""base" {"paste":1}"#, r#""stats" {"sd":1}"#, r#"null {"viewport":1}"#]);
+    assert_eq!(with("R (>= 3.5), grid"), [r#""base" {"paste":1}"#, r#""grid" {"viewport":1}"#, r#""stats" {"sd":1}"#]);
+    assert_eq!(with("lattice, R"), [r#""base" {"paste":1}"#, r#"null {"sd":1,"viewport":1}"#]);
+}
+
+#[test]
+fn rs_syntax_and_the_operators_of_base_are_not_counted() {
+    let code = "if (x > 1 && !y || x[1] == y[[2]]) { x$a <- -x + y * 2 / 3 ^ 2 %% 5 %/% 2 } else for (i in 1:3) while (TRUE) break\n\
+                repeat next; x@b <<- (x & y | v); names <- y ~ x; `[`(x, 1); `if`(x, y); base::`+`(x, y); return(x); x[1] <- 2; x$a$b <- 1; x@a <- 2; a::b";
+    assert_eq!(called("", code), NONE);
+    // The functions that are written between two values are functions like any other.
+    assert_eq!(called("", "x %in% y; x %o% y; x %*% y; x %||% y"), ["base %*%", "base %in%", "base %o%", "base %||%"]);
+}
+
+#[test]
+fn the_operators_of_other_packages_are_counted() {
+    let namespace = "importFrom(magrittr, \"%>%\", '%<>%')\nimportFrom(data.table, `:=`)\nimportFrom(bit64, \"+\", \"[\")\nimportFrom(rlang, \"?\")\n";
+    let code = "x %>% head(); x %<>% tail; x[, y := 1]; x + y; -x; x %+% y; x |> nchar(); ?x";
+    assert_eq!(
+        called(namespace, code),
+        ["base nchar", "bit64 +", "bit64 [", "data.table :=", "magrittr %<>%", "magrittr %>%", "rlang ?", "utils head", "? %+%"]
+    );
+    // One the package defines is its own.
+    assert_eq!(names("", "`%+%` <- function(x, y) x\n`+` <- function(x, y) x\nf <- function(x, y) x %+% (x + y)\n"), NONE);
+}
+
+#[test]
+fn an_assignment_to_a_call_counts_the_replacement_function() {
+    for (code, want) in [
+        ("names(x) <- v", vec!["base names<-"]),
+        ("names(x)[2] <- v", vec!["base names", "base names<-"]),
+        ("levels(x$a) = v", vec!["base levels<-"]),
+        ("v ->> body(x)", vec!["base body<-"]),
+        ("slot(x, nchar(y)) <- paste(v)", vec!["base nchar", "base paste", "methods slot<-"]),
+        ("shiny::reactive(x) <- v", vec!["shiny reactive<-"]),
+        ("mystery(x) <- v", vec!["? mystery<-"]),
+    ] {
+        assert_eq!(called("", code), want, "{code}");
+    }
+    assert_eq!(called("importFrom(a, \"part<-\")\n", "part(x) <- v"), ["a part<-"]);
+}
+
+#[test]
+fn every_place_counts_wherever_it_is() {
+    let r = "nchar(\"top\")\n\
+             f <- function(x, n = nchar(x)) nchar(x) + nchar(n)\n\
+             setMethod(\"show\", \"A\", function(object) nchar(object))\n\
+             P <- R6::R6Class(\"P\", public = list(f = function() nchar(self$x)))\n\
+             # nchar(x)\n\
+             g <- function() \"nchar(x)\"\n\
+             h <- function(x) sapply(x, nchar)\n";
+    assert_eq!(
+        counted("", r),
+        [("R6 R6Class".into(), 1), ("base list".into(), 1), ("base nchar".into(), 6), ("base sapply".into(), 1), ("methods setMethod".into(), 1)]
+    );
+}
+
+#[test]
+fn every_file_of_the_r_code_counts_and_no_other() {
+    let t = tree(&[
+        ("DESCRIPTION", DESC),
+        ("R/a.R", "f <- function(x) helper(nchar(x))\n"),
+        ("R/b.q", "g <- function(x) nchar(x)\n"),
+        ("R/unix/c.r", "helper <- function(x) nchar(x)\n"),
+        ("R/old/d.R", "nchar(1)\n"),
+        ("tests/a.R", "nchar(1)\n"),
+        ("inst/shiny/app.R", "nchar(1)\n"),
+    ]);
+    let want = [json!({"rec": "external_call", "package": "base", "calls": 3, "functions": {"nchar": 3}})];
+    for kind in ["release", "git"] {
+        let (s, records) = of(&t, kind);
+        assert_eq!(records, want, "{kind}");
+        assert_eq!((&s["n_external_packages_called"], &s["n_external_calls"], &s["n_external_calls_unknown"]), (&json!(1), &json!(3), &json!(0)));
+    }
+}
+
+#[test]
+fn one_of_rs_own_packages_calls_its_functions_as_its_own() {
+    // stats has some of its functions from elsewhere than its R code.
+    let t = tree(&[("DESCRIPTION", "Package: stats\nVersion: 4.6.2\nPriority: base\n"), ("R/a.R", "f <- function(x) sd(nchar(x))\n")]);
+    assert_eq!(of(&t, "release").1.len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn code_that_could_not_be_read_calls_nothing_known() {
+    let columns = ["n_external_packages_called", "n_external_calls", "n_external_calls_unknown"];
+    let figures = |t: &Tree| {
+        let (s, records) = of(t, "release");
+        (columns.map(|k| s[k].clone()), records.len())
+    };
+    let t = tree(&[("DESCRIPTION", DESC), ("R/sysdata.rda", "")]);
+    std::os::unix::fs::symlink("../../shared/a.R", t.root.join("R/a.R")).expect("a link");
+    assert_eq!(figures(&t), (columns.map(|_| Value::Null), 0));
+    std::fs::write(t.root.join("R/b.R"), "nchar(1)\n").expect("a file beside it");
+    assert_eq!(figures(&t), ([json!(1), json!(1), json!(0)], 1));
+    // No R code calls nothing.
+    assert_eq!(figures(&tree(&[("DESCRIPTION", DESC)])), (columns.map(|_| json!(0)), 0));
+}
+
+#[test]
+fn the_names_of_r_say_which_r_they_are_of() {
+    let names = include_str!("../src/r_functions.txt");
+    let version = names.lines().find_map(|l| l.strip_prefix("# Made by ci/r-functions.R with R version ")).expect("a version");
+    let version = version.split(' ').next().expect("a number");
+    assert!(include_str!("../README.md").contains(&format!("R {version}")), "the README names R {version}");
+}
