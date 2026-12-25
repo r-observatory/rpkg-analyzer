@@ -387,7 +387,7 @@ fn may_be_function(n: Node, src: &str) -> bool {
     }
     match n.kind() {
         "true" | "false" | "null" | "na" | "inf" | "nan" | "integer" | "float" | "complex" | "string" | "subset" => false,
-        "unary_operator" | "binary_operator" => !is_syntax(operator(n)),
+        "unary_operator" | "binary_operator" => !called_name(&n, src.as_bytes()).is_some_and(is_syntax),
         _ => true,
     }
 }

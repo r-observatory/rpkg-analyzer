@@ -141,6 +141,8 @@ fn a_name_the_function_does_not_have_is_counted() {
         "{ sd <- 1; sd(x) }",
         "{ sd <- NULL; sd(x) }",
         "{ sd <- -x + 1; sd(x) }",
+        "{ sd <- y %/% 100; sd(x) }",
+        "{ sd <- y %% 100; sd(x) }",
         "{ sd <- y[1]; sd(x) }",
         "{ sd[1] <- y; sd(x) }",
         // Not even what these functions give is one.
