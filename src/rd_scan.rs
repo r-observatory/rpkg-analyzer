@@ -134,6 +134,39 @@ pub fn strip_rd_comments(text: &str) -> String {
     out
 }
 
+/// What the first braces of the macro `name` hold, from the byte after the opening one. None when
+/// they never close.
+pub fn group<'a>(text: &'a str, start: usize, name: &str) -> Option<&'a str> {
+    let mut scan = Scan { text, at: start, open: vec![Group::of(name)] };
+    while !scan.open.is_empty() {
+        if scan.at >= text.len() {
+            return None;
+        }
+        scan.step();
+    }
+    Some(&text[start..scan.at - 1])
+}
+
+/// What the first braces of every macro `name` hold that stands in the text itself, not in a group.
+pub fn groups_in<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
+    let start = format!("\\{name}{{");
+    let mut found = Vec::new();
+    let mut scan = Scan { text, at: 0, open: vec![Group::default()] };
+    while scan.at < text.len() {
+        let outside = scan.open.len() == 1 && scan.open[0].braces == 0;
+        if outside
+            && text.as_bytes()[scan.at..].starts_with(start.as_bytes())
+            && let Some(held) = group(text, scan.at + start.len(), name)
+        {
+            found.push(held);
+            scan.at += start.len() + held.len() + 1;
+        } else {
+            scan.step();
+        }
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,5 +199,23 @@ mod tests {
         ] {
             assert_eq!(strip_rd_comments(rd), stays, "{rd}");
         }
+    }
+
+    #[test]
+    fn a_group_ends_where_r_ends_it() {
+        for (rd, name, held) in [
+            ("a {b} \\} c} d", "item", Some("a {b} \\} c")),
+            ("it's} \"", "emph", Some("it's")),
+            (r#""}" '}' `}` a} b"#, "code", Some(r#""}" '}' `}` a"#)),
+            (r#"r"-[a"}]"]-" R'(a'})' r"a" a} b"#, "code", Some(r#"r"-[a"}]"]-" R'(a'})' r"a" a"#)),
+            (r"\link{it's} a} b", "code", Some(r"\link{it's} a")),
+            (r"\code{it's} a} b", "samp", Some(r"\code{it's} a")),
+            (r"\code{it's} a} b", "item", None),
+            ("a {b} c", "item", None),
+            ("", "item", None),
+        ] {
+            assert_eq!(group(rd, 0, name), held, "{rd}");
+        }
+        assert_eq!(groups_in(r"\item{a}{\item{b}{c}} {\item{d}{e}} \{ \item{f}{g}", "item"), ["a", "f"]);
     }
 }
