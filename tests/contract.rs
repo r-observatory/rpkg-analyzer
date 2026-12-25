@@ -13,6 +13,15 @@ const NEW_COLUMNS: [&str; 36] = [
     "release_notes_source", "build_ignored", "build_ignore_bad_lines",
 ];
 
+/// The columns for the calls to other packages, the code patterns and what a package ships.
+const MEASURES: [&str; 24] = [
+    "n_external_packages_called", "n_external_calls", "n_external_calls_unknown", "n_bare_t_f", "n_one_to_length",
+    "n_library_in_function", "n_equals_na", "n_class_equals", "n_vector_op_in_condition", "n_absolute_paths",
+    "n_download_without_mode", "n_eval_parse", "n_shell_paste", "n_setenv", "n_internal_function", "n_shiny_apps",
+    "n_htmlwidgets", "n_rmarkdown_templates", "n_quarto_extensions", "n_rstudio_addins", "n_stan_files",
+    "n_java_files", "n_python_files", "n_exec_scripts",
+];
+
 #[test]
 fn every_new_column_is_emitted_on_both_input_kinds() {
     let t = tree(&[("DESCRIPTION", DESC)]);
@@ -20,6 +29,10 @@ fn every_new_column_is_emitted_on_both_input_kinds() {
         let s = summary(&t, kind);
         for k in NEW_COLUMNS {
             assert!(s.get(k).is_some(), "{k} missing on {kind} input");
+        }
+        // Nothing to count is 0, and not unknown.
+        for k in MEASURES {
+            assert_eq!(s.get(k), Some(&serde_json::json!(0)), "{k} on {kind} input");
         }
     }
 }

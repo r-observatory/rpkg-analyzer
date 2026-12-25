@@ -16,6 +16,7 @@ mod cache;
 mod citation;
 mod cli;
 mod code_patterns;
+mod contents;
 mod exports;
 mod external_calls;
 mod help_arguments;
@@ -3821,6 +3822,8 @@ fn run() {
     let files_inst = count_prefix("inst/include/"); // inst counts only inst/include
     let files_vignettes = count_prefix("vignettes/");
 
+    let ships = contents::contents(&root, &files);
+
     // Translations: language codes from po/*.po|.pot filenames (e.g. R-de.po -> de).
     let mut translations: Vec<String> = files
         .iter()
@@ -4070,6 +4073,15 @@ fn run() {
         "files_tests": files_tests,
         "files_inst": files_inst,
         "files_vignettes": files_vignettes,
+        "n_shiny_apps": ships.shiny_apps,
+        "n_htmlwidgets": ships.htmlwidgets,
+        "n_rmarkdown_templates": ships.rmarkdown_templates,
+        "n_quarto_extensions": ships.quarto_extensions,
+        "n_rstudio_addins": ships.rstudio_addins,
+        "n_stan_files": ships.stan_files,
+        "n_java_files": ships.java_files,
+        "n_python_files": ships.python_files,
+        "n_exec_scripts": ships.exec_scripts,
         "translations": translations,
         "desc_n_aut": desc_n_aut,
         "desc_n_cre": desc_n_cre,
