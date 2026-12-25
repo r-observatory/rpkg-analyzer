@@ -144,6 +144,9 @@ fn quotes_count_in_r_code_alone() {
     check(&[
         ("a link in code", "f(x, y)", r"\item{x}{See \code{\link{it's}}.} \item{y}{Another.}", 0, 2),
         ("an address in code", "f(x, y)", r"\item{x}{See \code{\url{it's}}.} \item{y}{Another.}", 0, 2),
+        ("a link with an option", "f(x, y)", r"\item{x}{See \code{\link[stats:lm]{lm's}}.} \item{y}{Another.}", 0, 2),
+        ("a percent sign in an option", "f(x, y)", r"\item{x}{See \code{\link[a:\%in\%]{it's}}.} \item{y}{Another.}", 0, 2),
+        ("code with an option", "f(x, y)", r#"\item{x}{See \Sexpr[results=rd]{"}"}.} \item{y}{Another.}"#, 0, 2),
         ("a \\special in a string", "f(x)\ng(y = \"\\special{\", z)", X, 2, 3),
         ("raw strings", r#"f(x = r"(a"b})", y = R'--{a'}\\}--')"#, r#"\item{x}{\code{r"(})"}.} \item{y}{Another.}"#, 0, 2),
         ("code quoted as it is", "f(x, y)", r"\item{x}{See \samp{\code{it's}}.} \item{y}{Another.}", 0, 2),

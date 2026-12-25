@@ -51,8 +51,8 @@ impl Scan<'_> {
         self.open.last().is_some_and(|g| g.kind == Kind::Equation || g.until == b'\n')
     }
 
-    /// Passes an escape, a macro with its opening brace, a string's backslashes, a raw string or one
-    /// byte.
+    /// Passes an escape, a macro with its option and opening brace, a string's backslashes, a raw
+    /// string or one byte.
     fn step(&mut self) {
         let b = &self.text.as_bytes()[self.at..];
         let mut page = Group::default();
@@ -75,12 +75,13 @@ impl Scan<'_> {
         match b[0] {
             b'\\' if matches!(next, b'\\' | b'%' | b'{' | b'}') => self.at += 1,
             b'\\' if next.is_ascii_alphabetic() && matches!(group.kind, Kind::Text | Kind::Code) && group.until == 0 => {
-                let name = b[1..].iter().take_while(|c| c.is_ascii_alphanumeric()).count();
-                if b.get(1 + name) == Some(&b'{') {
-                    self.open.push(Group::of(&self.text[self.at..self.at + name]));
+                let length = b[1..].iter().take_while(|c| c.is_ascii_alphanumeric()).count();
+                let name = &self.text[self.at..self.at + length];
+                self.at += length + option_length(name, &b[1 + length..]);
+                if self.text.as_bytes().get(self.at) == Some(&b'{') {
+                    self.open.push(Group::of(name));
                     self.at += 1;
                 }
-                self.at += name;
             }
             b'\\' if code && group.until == 0 => self.at += 1,
             b'\n' => group.until = 0,
@@ -97,6 +98,15 @@ impl Scan<'_> {
             _ => {}
         }
     }
+}
+
+/// The length of the option in brackets that some macros take before the brace: \link[stats:lm]{lm}.
+fn option_length(name: &str, rest: &[u8]) -> usize {
+    if !matches!(name, "link" | "linkS4class" | "Sexpr") || rest.first() != Some(&b'[') {
+        return 0;
+    }
+    let end = rest[1..].iter().position(|c| b"[]{}\n".contains(c)).map_or(0, |n| n + 1);
+    if rest[end] == b']' { end + 1 } else { 0 }
 }
 
 /// Where a raw string such as r"(a)" ends whose first quote is just before `at`. R reads no escape,
@@ -209,6 +219,8 @@ mod tests {
             (r#""}" '}' `}` a} b"#, "code", Some(r#""}" '}' `}` a"#)),
             (r#"r"-[a"}]"]-" R'(a'})' r"a" a} b"#, "code", Some(r#"r"-[a"}]"]-" R'(a'})' r"a" a"#)),
             (r"\link{it's} a} b", "code", Some(r"\link{it's} a")),
+            (r"\link[a:b]{it's} a} b", "code", Some(r"\link[a:b]{it's} a")),
+            (r"\linkS4class[a]{it's} a} b", "code", Some(r"\linkS4class[a]{it's} a")),
             (r"\code{it's} a} b", "samp", Some(r"\code{it's} a")),
             (r"\code{it's} a} b", "item", None),
             ("a {b} c", "item", None),
