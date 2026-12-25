@@ -208,6 +208,24 @@ fn a_file_that_is_no_text_has_no_figure() {
 }
 
 #[test]
+fn a_binary_file_without_a_nul_is_no_text_either() {
+    let t = tree_bytes(&[
+        ("DESCRIPTION", DESC.as_bytes()), ("inst/extdata/plink.bed", b"l\x1b\x01\xff\n\xfa\xfe\n"),
+        ("src/dos.c", b"/* \xe9 */\r\n\x0c\tint a;\r\n\x1a"),
+    ]);
+    let s = summary(&t, "release");
+    assert_eq!(s["all_languages"].get("bed"), None, "PLINK's file of genotypes");
+    assert_eq!(s["loc_src"], json!(3), "a form feed and the end of file of DOS are in text");
+}
+
+#[test]
+fn a_stray_control_character_costs_no_r_file() {
+    let code = [b"# \xe9 \x01\n".as_slice(), &b"f <- function(x) x + 1\n".repeat(20)].concat();
+    let t = tree_bytes(&[("DESCRIPTION", DESC.as_bytes()), ("R/a.R", &code)]);
+    assert_eq!(summary(&t, "release")["loc_r"], json!(21));
+}
+
+#[test]
 fn a_nul_in_text_that_is_utf_8_changes_nothing() {
     let t = tree_bytes(&[("DESCRIPTION", DESC.as_bytes()), ("R/a.R", b"f <- function() 1 # \0\ng <- function() f()\n")]);
     let s = summary(&t, "release");

@@ -6,6 +6,35 @@ else. It is a pure function of the source bytes: no R, no build, no network, so
 it runs identically on a current release or any historical version pulled from
 an archive.
 
+You do not need it to use its results. They are published for every version of every
+CRAN package in [cran-code-metrics](https://github.com/r-observatory/cran-code-metrics),
+for Bioconductor in [bioc-code-metrics](https://github.com/r-observatory/bioc-code-metrics)
+and for R's own packages in [r-base](https://github.com/r-observatory/r-base).
+
+## Get it
+
+Each [release](https://github.com/r-observatory/rpkg-analyzer/releases) has one binary, for
+Linux on x86-64:
+
+```sh
+base=https://github.com/r-observatory/rpkg-analyzer/releases/latest/download
+curl -fLO "$base/rpkg-analyzer-linux-x86_64.tar.gz"
+curl -fLO "$base/rpkg-analyzer-linux-x86_64.tar.gz.sha256"
+sha256sum -c rpkg-analyzer-linux-x86_64.tar.gz.sha256
+tar -xzf rpkg-analyzer-linux-x86_64.tar.gz
+
+# One released package: unpack it, then point the analyzer at the directory
+curl -fLO https://cran.r-project.org/src/contrib/Archive/jsonlite/jsonlite_1.8.8.tar.gz
+tar -xzf jsonlite_1.8.8.tar.gz
+./rpkg-analyzer jsonlite --input-kind release > jsonlite.ndjson
+```
+
+On another system, build it with a current Rust: `cargo build --release --locked` leaves it
+at `target/release/rpkg-analyzer`.
+
+This page describes the `main` branch. Where a release differs, the text says up to which version
+the older rule held: "up to 0.5.3" means that 0.5.3 still has it.
+
 ## Usage
 
 ```
@@ -293,8 +322,8 @@ other encoding, or none, the bytes that are not UTF-8 are replaced, which loses 
 written in ASCII; R keeps such bytes when no encoding is given, and converts from any encoding its
 `iconv()` knows.
 
-A file that is not UTF-8 and holds a NUL byte is no text: it is UTF-16 or a binary file. Its lines
-count nowhere. Where a figure is about one file, or a few, and one of them could not be read, it is
+A file that is not UTF-8 is no text, but UTF-16 or a binary file, when it holds a NUL byte or when more
+than one byte in a hundred is another control character that text does not have. Its lines count nowhere. Where a figure is about one file, or a few, and one of them could not be read, it is
 null: `readme_prose_length`, `news_structure_quality`, `news_up_to_date`, `license_file_completeness`,
 `cxx_standard_required`, `nonportable_compiler_flags`, `compiled_external_lib_exposure`,
 `configure_loc` in `install_time_side_effect_surface`, `ci_matrix_breadth`, `n_exports`, and, when no
