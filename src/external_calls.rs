@@ -43,6 +43,9 @@ impl ExternalCalls {
 
         let owner = |name| -> Owner {
             let has = |p: &str| R_FUNCTIONS[p].contains(name);
+            // Hardly any package has a setMethod() of its own to export. Only `new` and `show` were found
+            // to be another's: rJava and Rcpp have one.
+            let is_of_methods = |package: &str| package == "methods" && has("methods") && !matches!(name, "new" | "show");
             if code.defines(name) {
                 return Owner::Own;
             }
@@ -50,7 +53,7 @@ impl ExternalCalls {
             // Whether no package whose names are not known comes before those that are attached.
             let is_sure = !is_open && depends_known;
             if let Some((package, there)) = imported {
-                if is_open { Owner::Unknown(Some(package)) } else { Owner::Of(package, there) }
+                if is_open && !is_of_methods(package) { Owner::Unknown(Some(package)) } else { Owner::Of(package, there) }
             } else if exports.contains(name) && !is_open {
                 // Neither defined nor imported by name, so made in a way the code does not show.
                 Owner::Own
@@ -60,7 +63,7 @@ impl ExternalCalls {
                 Owner::Own
             } else {
                 match attached.iter().find(|p| has(p)) {
-                    Some(p) if is_sure => Owner::Of(p, name),
+                    Some(p) if is_sure || is_of_methods(p) && !exports.contains(name) => Owner::Of(p, name),
                     p => Owner::Unknown(p.copied()),
                 }
             }

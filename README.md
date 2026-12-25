@@ -535,6 +535,11 @@ The calls that are left are counted under a null `package`, for one of two `reas
   when the package is imported later, and for a name of step 7 also when Depends names such a package.
   `could_be` gives the package where each of these names was found.
 
+The functions of methods are the exception: all but `new` and `show` count as calls of methods unless
+an import names them itself, since R found 2,234 of 2,274 such calls in 795 installed packages to be of
+methods, and the others were all `new` (rJava has its own) or `show` (Rcpp has). For the other packages
+of R the guess would be right for only 69 to 95 % of the calls, so those stay unknown.
+
 ```json
 {"rec":"external_call","package":null,"calls":4,"functions":{"head":1,"mutate":1,"sd":2},"reasons":{"may_be_masked":3,"not_found":1},"could_be":{"head":"utils","sd":"stats"}}
 ```
