@@ -3,7 +3,7 @@
 // R code reads the same ones.
 mod common;
 use common::*;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 /// Something for every figure that reads R code.
 const CODE: &str = r#"# a comment
@@ -80,4 +80,29 @@ fn only_the_files_r_reads_are_r_code() {
     assert_eq!(read, ["R/0.s", "R/a.R", "R/bootfuns.q", "R/unix/b.S", "R/windows/c.r"]);
     assert_eq!(s["files_r"], 5);
     assert_eq!(s["loc_r"], 5);
+}
+
+#[test]
+fn what_could_not_be_read_is_not_reported_clean() {
+    const CLEAN_IF_0: [&str; 7] = [
+        "unsafe_pattern_score", "n_library_calls_in_r", "n_internal_calls", "n_global_assign", "n_native_calls",
+        "triple_colon_count", "triple_colon_pkgs",
+    ];
+    let latin1 = b"f <- function() cat(\"\xe9t\xe9\")\n";
+    let figures = |files: &[(&str, &[u8])]| {
+        let mut tree_files = vec![("DESCRIPTION", DESC.as_bytes())];
+        tree_files.extend(files);
+        let s = summary(&tree_bytes(&tree_files), "release");
+        let surface = &s["install_time_side_effect_surface"];
+        let mut values: Vec<Value> = CLEAN_IF_0.iter().map(|k| s[*k].clone()).collect();
+        values.extend([surface["onLoad_file_write"].clone(), surface["onLoad_network"].clone()]);
+        (values, s["deprecated_idiom_density"].clone())
+    };
+    let mut clean = vec![json!(0); CLEAN_IF_0.len()];
+    clean.extend([json!(false), json!(false)]);
+    // Not UTF-8, and nothing says how to decode it.
+    assert_eq!(figures(&[("R/a.R", latin1)]), (vec![Value::Null; 9], Value::Null));
+    assert_eq!(figures(&[("R/a.R", latin1), ("R/b.R", b"x <- 1\n")]), (clean.clone(), json!(0.0)));
+    // No R code holds nothing unsafe, but has no lines to count it by.
+    assert_eq!(figures(&[("data/a.csv", b"a\n1\n")]), (clean, Value::Null));
 }

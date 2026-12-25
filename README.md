@@ -418,6 +418,13 @@ each compiled language internally) is covered without external tooling.
 (`library`/`require` in package code), `n_internal_calls` (`.Internal`),
 `n_global_assign` (`<<-`).
 
+These four, `triple_colon_count`, `triple_colon_pkgs`, `unsafe_pattern_score` and the two `onLoad_`
+entries of `install_time_side_effect_surface` are null when the package has R code and none of it
+could be read. In a package with no R code they are 0 or false, because the release holds none of
+what they count. The figures per 1,000 lines of R code (`global_state_write_density`,
+`deprecated_idiom_density`, `debug_artifact_density`) are null in both cases: there is no line to
+count by. Up to 0.5.3 the counts and the score were 0 where nothing had been read.
+
 ### SystemRequirements
 
 `uses_openmp`, `sysreq_has_java`, `sysreq_has_gnu_make`, `sysreq_components`.

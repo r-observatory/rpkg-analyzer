@@ -253,6 +253,13 @@ fn r_files(files: &[String]) -> Vec<&str> {
     files.iter().map(String::as_str).filter(|f| is_r_file(f)).collect()
 }
 
+/// False when the package has R code and none of it could be read. What is looked for in the code is
+/// then not known to be absent.
+fn r_code_is_known(root: &Path, files: &[String]) -> bool {
+    let r_files = r_files(files);
+    r_files.is_empty() || r_files.iter().any(|f| read(root, f).is_some())
+}
+
 static VENDORED_SRC: std::sync::LazyLock<regex::Regex> =
     std::sync::LazyLock::new(|| regex::Regex::new(r"^src/rust/vendor[^/]*/|^src/(?:[^/]+/)*target/").unwrap());
 
@@ -1706,9 +1713,9 @@ struct InstallTimeSideEffectSurface {
     configure_files: Vec<String>,
     configure_loc: i64,
     #[serde(rename = "onLoad_file_write")]
-    onload_file_write: bool,
+    onload_file_write: Option<bool>,
     #[serde(rename = "onLoad_network")]
-    onload_network: bool,
+    onload_network: Option<bool>,
 }
 
 #[derive(serde::Serialize)]
@@ -1724,7 +1731,7 @@ struct BundledThirdPartyCode {
 }
 
 struct Security {
-    unsafe_pattern_score: i64,
+    unsafe_pattern_score: Option<i64>,
     install_time_side_effect_surface: InstallTimeSideEffectSurface,
     dep_constraint_coverage: Option<f64>,
     non_registry_remotes: NonRegistryRemotes,
@@ -1744,7 +1751,7 @@ fn unbox_str_vec(v: Vec<String>) -> serde_json::Value {
     }
 }
 
-fn metrics_security(desc: &BTreeMap<String, String>, root: &Path, files: &[String]) -> Security {
+fn metrics_security(desc: &BTreeMap<String, String>, root: &Path, files: &[String], r_known: bool) -> Security {
     let r_files = r_files(files);
 
     // shared regexes for (1) unsafe_pattern_score and (2) install-time surface
@@ -1820,8 +1827,8 @@ fn metrics_security(desc: &BTreeMap<String, String>, root: &Path, files: &[Strin
     let install_time_side_effect_surface = InstallTimeSideEffectSurface {
         configure_files: cfg_present,
         configure_loc,
-        onload_file_write,
-        onload_network,
+        onload_file_write: r_known.then_some(onload_file_write),
+        onload_network: r_known.then_some(onload_network),
     };
 
     // 3. dep_constraint_coverage: fraction of Imports+Depends (excl. "R") with an explicit >= bound
@@ -1961,7 +1968,7 @@ fn metrics_security(desc: &BTreeMap<String, String>, root: &Path, files: &[Strin
     let bundled_third_party_code = BundledThirdPartyCode { detected, files: found };
 
     Security {
-        unsafe_pattern_score,
+        unsafe_pattern_score: r_known.then_some(unsafe_pattern_score),
         install_time_side_effect_surface,
         dep_constraint_coverage,
         non_registry_remotes,
@@ -3750,7 +3757,9 @@ fn run() {
     let bucket = |v: i64| (exc.pages > 0).then_some(v);
     let health = metrics_health(&desc, &root, &files);
     let meta = metrics_meta(&desc, &root, &files);
-    let security = metrics_security(&desc, &root, &files);
+    let r_known = r_code_is_known(&root, &files);
+    let in_r_code = |n: i64| r_known.then_some(n);
+    let security = metrics_security(&desc, &root, &files, r_known);
     let practices = repo_practices::metrics_repo_practices(&root, &tree_files, kind);
     let cit = exists(&files, "inst/CITATION").then(|| match std::fs::read(root.join("inst/CITATION")) {
         Ok(bytes) => citation::read_citation(&bytes, &desc),
@@ -3920,8 +3929,8 @@ fn run() {
         "n_internal": funcs.n_internal,
         "nse_surface_n": funcs.nse_surface_n,
         "nse_surface_frac": funcs.nse_surface_frac,
-        "triple_colon_count": funcs.triple_colon_count,
-        "triple_colon_pkgs": funcs.triple_colon_pkgs,
+        "triple_colon_count": in_r_code(funcs.triple_colon_count),
+        "triple_colon_pkgs": in_r_code(funcs.triple_colon_pkgs),
         "n_fns_r": n_fns_r,
         "n_fns_r_exported": n_fns_r_exported,
         "n_fns_r_not_exported": n_fns_r_exported.map(|n| n_fns_r as i64 - n),
@@ -3948,7 +3957,7 @@ fn run() {
         "sysreq_has_java": sysreq_has_java,
         "sysreq_has_gnu_make": sysreq_has_gnu_make,
         "sysreq_components": sysreq_components,
-        "n_native_calls": n_native_calls,
+        "n_native_calls": in_r_code(n_native_calls),
         "n_native_call_sites": ng.n_native_call_sites,
         "n_native_edges": ng.n_native_edges,
         "n_native_targets": ng.n_native_targets,
@@ -3968,9 +3977,9 @@ fn run() {
         "fnet_n_clusters": fnet.n_clusters,
         "fnet_node_degree_max": fnet.node_degree_max,
         "fnet_betweenness_max": fnet.betweenness_max,
-        "n_library_calls_in_r": n_library_calls,
-        "n_internal_calls": n_internal_calls,
-        "n_global_assign": n_global_assign,
+        "n_library_calls_in_r": in_r_code(n_library_calls),
+        "n_internal_calls": in_r_code(n_internal_calls),
+        "n_global_assign": in_r_code(n_global_assign),
         "n_s4_classes": oo.s4_classes,
         "n_s4_generics": oo.s4_generics,
         "n_s4_methods": oo.s4_methods,
