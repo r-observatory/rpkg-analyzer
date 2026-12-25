@@ -41,7 +41,8 @@ for (p in have) tryCatch({
   line(p, "PACKAGE", length(rec), paste(whole, collapse = ","), paste(deps, collapse = ","))
   for (r in rec) for (name in names(r$functions)) {
     given <- if (is.null(r$package)) "?" else r$package
-    line(p, "CALL", given, name, r$functions[[name]], whose(name), as.integer(paste0(given, "::", name) %in% colon))
+    could <- if (is.null(r$could_be[[name]])) "" else r$could_be[[name]]
+    line(p, "CALL", given, name, r$functions[[name]], whose(name), as.integer(paste0(given, "::", sub("<-$", "", name)) %in% colon), could)
   }
 }, error = function(e) line(p, "ERROR", gsub("[\t\n]+", " ", conditionMessage(e))), finally = unlink(file.path(tmp, p), recursive = TRUE))
 close(con)
