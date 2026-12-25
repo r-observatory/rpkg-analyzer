@@ -16,10 +16,10 @@ fn re(p: &str) -> regex::Regex {
 static TEST_R_FILE: LazyLock<regex::Regex> = LazyLock::new(|| re(r"^(?:tests|inst/tinytest|inst/unitTests)/.*\.[Rr]$"));
 static HELPER: LazyLock<regex::Regex> = LazyLock::new(|| re(r"^tests/testthat/(?:helper|setup)[^/]*$"));
 static TESTTHAT_TEST: LazyLock<regex::Regex> = LazyLock::new(|| re(r"^tests/testthat/test[^/]*\.[Rr]$"));
-static SCRIPT: LazyLock<regex::Regex> = LazyLock::new(|| re(r"^tests/[^/]+\.[Rr]$"));
+static SCRIPT: LazyLock<regex::Regex> = LazyLock::new(|| re(r"^tests/[^/]+\.(?:[Rr]|Rin)$"));
 static ROUT_SAVE: LazyLock<regex::Regex> = LazyLock::new(|| re(r"^tests/[^/]+\.Rout\.save$"));
-static WRAPPER_FILE: LazyLock<regex::Regex> =
-    LazyLock::new(|| re(r"^(?:tests/testthat/(?:helper|setup)[^/]*|R/[^/]*)\.[Rr]$"));
+static HELPER_R_FILE: LazyLock<regex::Regex> =
+    LazyLock::new(|| re(r"^tests/testthat/(?:helper|setup)[^/]*\.[Rr]$"));
 static TINYTEST_CALL: LazyLock<regex::Regex> = LazyLock::new(|| re(r"tinytest::"));
 static RUNIT_CALL: LazyLock<regex::Regex> =
     LazyLock::new(|| re(r#"RUnit::|library\(\s*['"]?RUnit|runTestSuite|BiocGenerics:::testPackage"#));
@@ -52,11 +52,18 @@ pub struct TestSuite {
     pub blocks: Option<BlockCounts>,
 }
 
+/// What R CMD check runs. A .Rin file writes an .R file, which is run after it: with that file beside
+/// it, the two are one script.
+fn scripts(files: &[String]) -> Vec<&String> {
+    let written = |rin: &str| rin.strip_suffix("in").is_some_and(|r| files.iter().any(|f| f == r));
+    files.iter().filter(|f| SCRIPT.is_match(f) && !written(f)).collect()
+}
+
 pub fn test_suite(root: &Path, files: &[String], suggests: &[String]) -> TestSuite {
     let texts: Vec<(&String, String)> = files
         .iter()
         .filter(|f| TEST_R_FILE.is_match(f) && !HELPER.is_match(f))
-        .filter_map(|f| crate::read_lossy(root, f).map(|t| (f, t)))
+        .filter_map(|f| crate::read(root, f).map(|t| (f, t)))
         .collect();
     let with = |pick: &dyn Fn(&str, &str) -> bool| -> Vec<&(&String, String)> {
         texts.iter().filter(|(f, t)| pick(f, t)).collect()
@@ -67,7 +74,7 @@ pub fn test_suite(root: &Path, files: &[String], suggests: &[String]) -> TestSui
     let testit = with(&|f, t| is_testit(f, t));
     let testthat_files: Vec<&String> =
         files.iter().filter(|f| TESTTHAT_TEST.is_match(f) || *f == "tests/testthat.R").collect();
-    let scripts: Vec<&String> = files.iter().filter(|f| SCRIPT.is_match(f)).collect();
+    let scripts = scripts(files);
     let n_unitizer = files.iter().filter(|f| f.starts_with("tests/unitizer/")).count();
 
     // Pushed in the tie-break order: testthat, tinytest, RUnit, testit, unitizer, scripts.
@@ -196,8 +203,8 @@ fn collect_blocks<'a>(node: Node<'a>, src: &str, gated: bool, out: &mut Vec<(Nod
 /// Top-level functions in the helpers and R/ whose body calls a CRAN skip.
 fn skip_wrappers(root: &Path, files: &[String], parser: &mut Parser) -> HashSet<String> {
     let mut out = HashSet::new();
-    for f in files.iter().filter(|f| WRAPPER_FILE.is_match(f)) {
-        let Some(src) = crate::read_lossy(root, f) else { continue };
+    for f in files.iter().filter(|f| HELPER_R_FILE.is_match(f) || crate::is_r_file(f)) {
+        let Some(src) = crate::read(root, f) else { continue };
         let Some(tree) = parse(parser, &src) else { continue };
         let root_node = tree.root_node();
         let mut c = root_node.walk();
@@ -210,7 +217,7 @@ fn skip_wrappers(root: &Path, files: &[String], parser: &mut Parser) -> HashSet<
                 && rhs.kind() == "function_definition"
                 && calls_any(rhs, &src, &|n| CRAN_SKIPS.contains(&n))
             {
-                out.insert(text(lhs, &src).to_string());
+                out.insert(crate::unquoted(text(lhs, &src)).to_string());
             }
         }
     }
@@ -220,8 +227,8 @@ fn skip_wrappers(root: &Path, files: &[String], parser: &mut Parser) -> HashSet<
 /// Whether every test_check() in the tests/*.R runners sits inside a NOT_CRAN condition.
 fn runner_gated(root: &Path, files: &[String], parser: &mut Parser) -> bool {
     let (mut calls, mut gated_calls) = (0usize, 0usize);
-    for f in files.iter().filter(|f| SCRIPT.is_match(f)) {
-        let Some(src) = crate::read_lossy(root, f) else { continue };
+    for f in scripts(files) {
+        let Some(src) = crate::read(root, f) else { continue };
         let Some(tree) = parse(parser, &src) else { continue };
         let mut st = vec![(tree.root_node(), false)];
         while let Some((n, gated)) = st.pop() {
@@ -247,7 +254,7 @@ pub fn cran_skipped_blocks(root: &Path, files: &[String]) -> BlockCounts {
     let gated = runner_gated(root, files, &mut parser);
     let (mut total, mut skipped) = (0i64, 0i64);
     for f in files.iter().filter(|f| TESTTHAT_TEST.is_match(f)) {
-        let Some(src) = crate::read_lossy(root, f) else { continue };
+        let Some(src) = crate::read(root, f) else { continue };
         let Some(tree) = parse(&mut parser, &src) else { continue };
         let root_node = tree.root_node();
         let mut file_skip = false;

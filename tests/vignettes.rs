@@ -1,6 +1,6 @@
 mod common;
 use common::*;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 #[test]
 fn the_widened_rule_counts_what_r_builds() {
@@ -17,6 +17,20 @@ fn the_widened_rule_counts_what_r_builds() {
     assert_eq!(s["num_vignettes"], 3);
     assert_eq!(s["vignette_dynamic"], true);
     assert_eq!(s["vignette_eval_gated"], 0);
+}
+
+#[test]
+fn sweave_builds_tex_sources_without_an_engine_line() {
+    for ext in ["Rtex", "rtex", "Stex", "stex"] {
+        let path = format!("vignettes/guide.{ext}");
+        let facts = |header: &str| {
+            let text = format!("\\VignetteIndexEntry{{Guide}}\n{header}\n1\n\\end{{Scode}}\n");
+            let s = summary(&tree(&[("DESCRIPTION", DESC), (&path, &text)]), "release");
+            (s["num_vignettes"].clone(), s["vignette_dynamic"].clone())
+        };
+        assert_eq!(facts("\\begin{Scode}"), (json!(1), json!(true)), "{ext}");
+        assert_eq!(facts("\\begin{Scode}{echo=TRUE,eval=FALSE}"), (json!(1), json!(false)), "{ext}");
+    }
 }
 
 #[test]

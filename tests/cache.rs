@@ -180,7 +180,7 @@ fn one_blob_at_two_paths_in_one_version_keeps_both_paths() {
     assert_eq!(cached.stdout, plain);
     let s = last_stats(&stats);
     assert_eq!(s["compiled"]["hits"], 1, "the second path reads the first one's entry");
-    assert_eq!(files_under(&dir).len(), 1, "no entry for the file that is not UTF-8");
+    assert_eq!(files_under(&dir).len(), 2, "one entry for the two, one for the file that is not UTF-8");
     let out = String::from_utf8(plain).unwrap();
     for path in ["src/a/x.h", "src/b/x.h"] {
         assert!(out.contains(&format!("\"file\":\"{path}\"")), "function records at {path}");

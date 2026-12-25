@@ -31,16 +31,6 @@ impl Citation {
     }
 }
 
-/// UTF-8, or Latin-1 when DESCRIPTION declares it, as readCitationFile does.
-pub fn decode(bytes: &[u8], encoding: Option<&str>) -> Option<String> {
-    let latin1 = encoding.is_some_and(|e| e.trim().eq_ignore_ascii_case("latin1") || e.trim().eq_ignore_ascii_case("ISO-8859-1"));
-    if latin1 {
-        Some(bytes.iter().map(|&b| b as char).collect())
-    } else {
-        String::from_utf8(bytes.to_vec()).ok()
-    }
-}
-
 /// A DOI lowercased, without a resolver prefix or trailing punctuation.
 pub fn normalize_doi(raw: &str) -> Option<String> {
     let lower = raw.trim().to_lowercase();
@@ -215,19 +205,16 @@ fn walk(n: Node, src: &str, desc: &BTreeMap<String, String>, w: &mut Walk) {
     }
 }
 
-/// Reads the CITATION bytes; `desc` gives the Encoding and the fields meta$ can name.
-pub fn read_citation(bytes: &[u8], desc: &BTreeMap<String, String>) -> Citation {
-    let Some(src) = decode(bytes, desc.get("Encoding").map(String::as_str)) else {
-        return Citation::parse_error();
-    };
+/// Reads the text of CITATION; `desc` gives the fields meta$ can name.
+pub fn read_citation(src: &str, desc: &BTreeMap<String, String>) -> Citation {
     let mut parser = Parser::new();
     parser.set_language(&tree_sitter_r::LANGUAGE.into()).expect("load tree-sitter-r");
-    let Some(tree) = parser.parse(&src, None) else { return Citation::parse_error() };
+    let Some(tree) = parser.parse(src, None) else { return Citation::parse_error() };
     if tree.root_node().has_error() {
         return Citation::parse_error();
     }
     let mut w = Walk::default();
-    walk(tree.root_node(), &src, desc, &mut w);
+    walk(tree.root_node(), src, desc, &mut w);
 
     let read = if w.needs_eval {
         "needs_eval"
@@ -282,7 +269,7 @@ bibentry(bibtype = "Article",
   doi = "https://doi.org/10.18637/JSS.v001.i01.")
 bibentry("Manual", title = paste0("fixpkg: ", "tools"), url = "https://doi.org/10.32614/CRAN.package.fixpkg")
 "#;
-        let c = read_citation(src.as_bytes(), &desc(&[]));
+        let c = read_citation(src, &desc(&[]));
         assert_eq!(c.read, "literal");
         assert_eq!(c.kind, Some("publication"));
         assert_eq!(c.n_entries, Some(2));
@@ -294,11 +281,11 @@ bibentry("Manual", title = paste0("fixpkg: ", "tools"), url = "https://doi.org/1
     #[test]
     fn meta_fields_the_description_declares_read_as_meta() {
         let src = r#"bibentry("Manual", title = meta$Title, note = paste("R package version", meta$Version), year = meta[["Date"]])"#;
-        let c = read_citation(src.as_bytes(), &desc(&[("Title", "x"), ("Version", "1.0"), ("Date", "2020")]));
+        let c = read_citation(src, &desc(&[("Title", "x"), ("Version", "1.0"), ("Date", "2020")]));
         assert_eq!(c.read, "meta");
         assert_eq!(c.kind, Some("software_only"));
         assert_eq!(c.dois, Some(vec![]), "a full read may say there is no DOI");
-        let missing = read_citation(src.as_bytes(), &desc(&[("Title", "x")]));
+        let missing = read_citation(src, &desc(&[("Title", "x")]));
         assert_eq!(missing.read, "needs_eval", "a field DESCRIPTION lacks needs evaluation");
     }
 
@@ -310,12 +297,12 @@ bibentry("Manual", title = paste0("fixpkg: ", "tools"), url = "https://doi.org/1
             r#"citation(auto = meta)"#,
             r#"bibentry("Manual", title = "x", year = format(Sys.Date(), "%Y"))"#,
         ] {
-            let c = read_citation(src.as_bytes(), &desc(&[("Date", "2020-01-01")]));
+            let c = read_citation(src, &desc(&[("Date", "2020-01-01")]));
             assert_eq!(c.read, "needs_eval", "{src}");
             assert_eq!(c.dois, None, "{src}");
             assert_eq!(c.venues, None, "{src}");
         }
-        let with_doi = read_citation(br#"bibentry("Article", title = "x", doi = "10.21105/joss.01234", year = format(Sys.Date()))"#, &desc(&[]));
+        let with_doi = read_citation(r#"bibentry("Article", title = "x", doi = "10.21105/joss.01234", year = format(Sys.Date()))"#, &desc(&[]));
         assert_eq!(with_doi.read, "needs_eval");
         assert_eq!(with_doi.dois, Some(vec!["10.21105/joss.01234".to_string()]));
         assert_eq!(with_doi.venues, Some(vec!["joss".to_string()]));
@@ -333,7 +320,7 @@ bibentry("Manual", title = paste0("fixpkg: ", "tools"), url = "https://doi.org/1
 bibentry("Manual", title = "U", URL = "https://doi.org/10.21105/JOSS.00001")
 citEntry(entry = "Article", title = "V", author = "A", year = "1999", Doi = "10.1/ABC")
 "#;
-        let c = read_citation(src.as_bytes(), &desc(&[]));
+        let c = read_citation(src, &desc(&[]));
         assert_eq!(c.read, "literal");
         assert_eq!(
             c.dois,
@@ -344,20 +331,14 @@ citEntry(entry = "Article", title = "V", author = "A", year = "1999", Doi = "10.
 
     #[test]
     fn citentry_uses_entry_for_its_type() {
-        let c = read_citation(br#"citEntry(entry = "Book", title = "T", author = "A", year = "1999")"#, &desc(&[]));
+        let c = read_citation(r#"citEntry(entry = "Book", title = "T", author = "A", year = "1999")"#, &desc(&[]));
         assert_eq!(c.bibtypes, Some(vec!["book".to_string()]));
         assert_eq!(c.kind, Some("publication"));
     }
 
     #[test]
-    fn encoding_and_parse_errors() {
-        let latin1 = b"bibentry(\"Manual\", title = \"M\xfcller\")";
-        let declared = read_citation(latin1, &desc(&[("Encoding", "latin1")]));
-        assert_eq!(declared.read, "literal", "Latin-1 decodes when DESCRIPTION says so");
-        let undeclared = read_citation(latin1, &desc(&[]));
-        assert_eq!(undeclared.read, "parse_error", "without the Encoding field the bytes are not UTF-8");
-        assert_eq!(undeclared.bibtypes, None);
-        let broken = read_citation(b"bibentry(\"Manual\", title = ", &desc(&[]));
+    fn what_does_not_parse_has_no_figures() {
+        let broken = read_citation("bibentry(\"Manual\", title = ", &desc(&[]));
         assert_eq!(broken.read, "parse_error");
         assert_eq!(broken.n_entries, None);
     }

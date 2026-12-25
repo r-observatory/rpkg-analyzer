@@ -1,6 +1,6 @@
 mod common;
 use common::*;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 #[test]
 fn a_plain_readme_counts_and_its_prose_is_measured() {
@@ -91,15 +91,19 @@ fn the_section_for_the_analysed_version_is_its_own_record() {
 }
 
 #[test]
-fn a_description_that_is_not_utf8_gives_no_release_notes() {
-    // Its Version cannot be read, so no NEWS section can be the analysed one.
-    let t = tree_bytes(&[
-        ("DESCRIPTION", b"Package: fixpkg\nVersion: 1.0.0\nAuthor: J\xfcrgen M\xfcller\n"),
-        ("NEWS.md", b"# fixpkg (development version)\n\n* Unreleased.\n\n# fixpkg 1.0.0\n\n* Fixed.\n"),
-    ]);
-    let recs = records(&t, "release");
-    let s = recs.iter().find(|r| r["rec"] == "summary").unwrap();
-    assert_eq!(s["news_file"], "NEWS.md");
-    assert_eq!(s["release_notes_source"], Value::Null);
-    assert!(recs.iter().all(|r| r["rec"] != "release_notes"));
+fn release_notes_need_the_version_and_not_a_utf_8_description() {
+    let with = |desc: &[u8]| {
+        let t = tree_bytes(&[
+            ("DESCRIPTION", desc),
+            ("NEWS.md", b"# fixpkg (development version)\n\n* Unreleased.\n\n# fixpkg 1.0.0\n\n* Fixed.\n"),
+        ]);
+        let recs = records(&t, "release");
+        assert_eq!(recs[0]["news_file"], "NEWS.md");
+        let notes = recs.iter().find(|r| r["rec"] == "release_notes").map(|r| r["release_notes"].clone());
+        (recs[0]["release_notes_source"].clone(), notes)
+    };
+    let fixed = (json!("news_md"), Some(json!("* Fixed.")));
+    assert_eq!(with(b"Package: fixpkg\nVersion: 1.0.0\nAuthor: J\xfcrgen M\xfcller\n"), fixed);
+    // Without a Version no NEWS section can be the analysed one.
+    assert_eq!(with(b"Package: fixpkg\n"), (Value::Null, None));
 }

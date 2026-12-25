@@ -146,44 +146,61 @@ fn loc(content: &str) -> usize {
     lines.len()
 }
 
-/// Set in a package whose code, help and DESCRIPTION are decoded when they are not UTF-8, to the
-/// Encoding in DESCRIPTION. In any other package such a file is skipped. See `open_namespace`.
-static DECODED: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-
-/// A file's text. None when it is not UTF-8, unless this package's files are decoded.
+/// A file's text. None when it can't be opened, and when it is no text.
 fn read(root: &Path, rel: &str) -> Option<String> {
-    let bytes = std::fs::read(root.join(rel)).ok()?;
-    String::from_utf8(bytes).or_else(|e| in_this_package(rel, e.as_bytes()).ok_or(e)).ok()
+    text_of(root, rel, std::fs::read(root.join(rel)).ok()?)
 }
 
-/// A file's text with any invalid UTF-8 replaced, so a Latin-1 byte cannot hide it.
-fn read_lossy(root: &Path, rel: &str) -> Option<String> {
-    std::fs::read(root.join(rel)).ok().map(|bytes| text_or_lossy(rel, bytes))
-}
-
-/// The bytes of the file `rel` as `read_lossy` gives them.
-fn text_or_lossy(rel: &str, bytes: Vec<u8>) -> String {
-    String::from_utf8(bytes).unwrap_or_else(|e| {
-        in_this_package(rel, e.as_bytes()).unwrap_or_else(|| String::from_utf8_lossy(e.as_bytes()).into_owned())
+/// The text of the file `rel`, whose bytes these are. None when they are no text.
+///
+/// Other bytes that are not UTF-8 are read by the Encoding in DESCRIPTION, an Rd file's first by its
+/// own \encoding{}, as R does (.install_package_code_files(), .read_description() and parse_Rd() in
+/// tools, parseNamespaceFile() in base, R 4.6.2). R leaves the bytes as they are when no encoding is
+/// given. Here, and where the encoding is not Latin-1, what is not UTF-8 is replaced, which loses no
+/// name written in ASCII.
+fn text_of(root: &Path, rel: &str, bytes: Vec<u8>) -> Option<String> {
+    let bytes = match String::from_utf8(bytes) {
+        Ok(text) => return Some(text),
+        Err(e) => e.into_bytes(),
+    };
+    if is_binary(&bytes) {
+        return None;
+    }
+    let own = file_ext(rel).eq_ignore_ascii_case("rd").then(|| rd_encoding(&bytes)).flatten();
+    let encoding = own.or_else(|| declared_encoding(root)).unwrap_or_default();
+    Some(if is_latin1(&encoding) {
+        bytes.iter().map(|b| latin1_char(*b)).collect()
+    } else {
+        String::from_utf8_lossy(&bytes).into_owned()
     })
 }
 
-/// The text of a file that is not UTF-8, in a package whose files are decoded. None for a file
-/// that is not DESCRIPTION, NAMESPACE, R code, help or compiled code: it may not be text.
-fn in_this_package(rel: &str, bytes: &[u8]) -> Option<String> {
-    let declared = DECODED.get()?.as_deref();
-    match file_ext(rel).to_ascii_lowercase().as_str() {
-        "rd" => Some(decoded(bytes, rd_encoding(bytes).as_deref().or(declared))),
-        "r" | "s" | "q" | "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hxx" | "f" | "f90" | "f95" | "f03" | "f08"
-        | "rs" => Some(decoded(bytes, declared)),
-        _ => matches!(rel, "DESCRIPTION" | "NAMESPACE").then(|| decoded(bytes, declared)),
-    }
+/// Whether bytes that are not UTF-8 are UTF-16 or a binary file: one of them is NUL, or more than one in
+/// a hundred is another control character that text does not have. A stray one costs no file.
+fn is_binary(bytes: &[u8]) -> bool {
+    let control = bytes.iter().filter(|b| matches!(b, 0x01..=0x08 | 0x0e..=0x19 | 0x1b..=0x1f)).count();
+    bytes.contains(&0) || control * 100 > bytes.len()
 }
 
-/// Bytes that are not UTF-8 as text: Latin-1 when `encoding` says so, else with what is not UTF-8
-/// replaced, which loses no name written in ASCII.
-fn decoded(bytes: &[u8], encoding: Option<&str>) -> String {
-    citation::decode(bytes, encoding).unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned())
+/// Whether iconv() knows Latin-1 or Windows-1252 by this name.
+fn is_latin1(encoding: &str) -> bool {
+    regex!(r"(?i)^\s*(?:latin1|iso[-_]?8859-1|(?:cp|windows-)1252)\s*$").is_match(encoding)
+}
+
+/// The letter of a Latin-1 byte. The bytes that are control characters in ISO 8859-1 are those of
+/// Windows-1252, as in a string R has marked as latin1. Five of them stand for nothing there.
+fn latin1_char(byte: u8) -> char {
+    const FROM_0X80: [char; 32] = [
+        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž', '\u{8f}',
+        '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}', 'ž', 'Ÿ',
+    ];
+    if (0x80..0xa0).contains(&byte) { FROM_0X80[usize::from(byte) - 0x80] } else { char::from(byte) }
+}
+
+/// The Encoding in DESCRIPTION, which can be read before the file is decoded.
+fn declared_encoding(root: &Path) -> Option<String> {
+    let bytes = std::fs::read(root.join("DESCRIPTION")).ok()?;
+    parse_dcf(&String::from_utf8_lossy(&bytes)).remove("Encoding")
 }
 
 /// The encoding an Rd file names, on the first line that begins with \encoding{}, as parse_Rd() takes
@@ -191,28 +208,6 @@ fn decoded(bytes: &[u8], encoding: Option<&str>) -> String {
 fn rd_encoding(bytes: &[u8]) -> Option<String> {
     let text = String::from_utf8_lossy(bytes);
     regex!(r"(?mR)^\s*\\encoding\{([^}\r\n]*)\}").captures(&text).map(|c| c[1].to_string())
-}
-
-/// Reads NAMESPACE, and decides how the package's other files are read. Call it before any of them.
-///
-/// NAMESPACE is decoded by the Encoding in DESCRIPTION, as parseNamespaceFile() does
-/// (src/library/base/R/namespace.R in R 4.6.2). R takes a comment it can't convert, so nothing here
-/// makes the file unreadable.
-fn open_namespace(root: &Path, files: &[String], parser: &mut Parser) -> Namespace {
-    let bytes = exists(files, "NAMESPACE").then(|| std::fs::read(root.join("NAMESPACE")).ok()).flatten();
-    let Some(bytes) = bytes else { return Namespace::default() };
-    let declared = read_lossy(root, "DESCRIPTION").and_then(|t| parse_dcf(&t).remove("Encoding"));
-    let is_utf8 = std::str::from_utf8(&bytes).is_ok();
-    let ns = parse_namespace(&decoded(&bytes, declared.as_deref().filter(|_| !is_utf8)), parser);
-    // Why not every package: these two kinds are the ones whose exports 0.5.3 is the first to know,
-    // so a help page or an R file left out would now give a false figure where 0.5.2 gave none. They
-    // are also the ones that are read again for 0.5.3. Any other package must give what 0.5.2 gave,
-    // or its stored figures would no longer be this version's. The general repair is to drop this
-    // condition, in a version for which every package is read again.
-    if !is_utf8 || !ns.patterns.is_empty() {
-        let _ = DECODED.set(declared);
-    }
-    ns
 }
 
 /// Median of a slice (average of the two middle values for an even count).
@@ -240,6 +235,25 @@ fn language_for_ext(path: &str) -> Option<tree_sitter::Language> {
         "rs" => tree_sitter_rust::LANGUAGE.into(),
         _ => return None,
     })
+}
+
+/// The package's R code: the files of R/, R/unix and R/windows that R reads, by any of its five
+/// endings, as list_files_with_type(type = "code") finds them (src/library/tools/R/utils.R in
+/// R 4.6.2). Every figure about the R code reads these.
+/// R/mac and R/aqua are in R's own packages alone, up to R 2.8.
+fn is_r_file(path: &str) -> bool {
+    regex!(r"^R/(?:(?:unix|windows|mac|aqua)/)?[A-Za-z0-9][^/]*\.[RrSsq]$").is_match(path)
+}
+
+fn r_files(files: &[String]) -> Vec<&str> {
+    files.iter().map(String::as_str).filter(|f| is_r_file(f)).collect()
+}
+
+/// False when the package has R code and none of its files could be opened, such as a link to a file
+/// that is not there. What is looked for in the code is then not known to be absent.
+fn r_code_is_known(root: &Path, files: &[String]) -> bool {
+    let r_files = r_files(files);
+    r_files.is_empty() || r_files.iter().any(|f| read(root, f).is_some())
 }
 
 static VENDORED_SRC: std::sync::LazyLock<regex::Regex> =
@@ -469,16 +483,15 @@ fn metrics_legal(desc: &BTreeMap<String, String>, root: &Path, files: &[String])
         };
         match path {
             None => Some(false),
-            Some(p) => {
-                let content = read_lossy(root, p).unwrap_or_default();
+            Some(p) => read(root, p).map(|content| {
                 if content.trim().is_empty() {
-                    Some(false)
+                    false
                 } else if tokens.iter().any(|t| TEMPLATE_TOKENS.contains(&t.as_str())) {
-                    Some(license_template_complete(&content))
+                    license_template_complete(&content)
                 } else {
-                    Some(true)
+                    true
                 }
-            }
+            }),
         }
     };
 
@@ -490,8 +503,8 @@ fn metrics_legal(desc: &BTreeMap<String, String>, root: &Path, files: &[String])
 struct Port {
     system_requirements_count: Option<i64>,
     cxx_standard_required: Option<String>,
-    nonportable_compiler_flags: i64,
-    nonportable_compiler_flags_json: Vec<String>,
+    /// None when a Makevars could not be read.
+    nonportable_compiler_flags: Option<Vec<String>>,
     min_r_version: Option<String>,
 }
 
@@ -525,8 +538,8 @@ fn metrics_portability(desc: &BTreeMap<String, String>, root: &Path, files: &[St
     let comment_re = regex!(r"^\s*#");
     let mut cxx_standard_required: Option<String> = None;
     let mut found_flags: Vec<String> = Vec::new();
-    for mf in find_files(files, r"^src/Makevars(\.win)?$") {
-        let Some(content) = read(root, mf) else { continue };
+    let makevars = read_all(root, &find_files(files, r"^src/Makevars(\.win)?$"));
+    for content in makevars.iter().flatten() {
         for ln in content.lines() {
             if comment_re.is_match(ln) {
                 continue;
@@ -549,7 +562,6 @@ fn metrics_portability(desc: &BTreeMap<String, String>, root: &Path, files: &[St
             }
         }
     }
-    let nonportable_compiler_flags = found_flags.len() as i64;
 
     // min_r_version: R (>= x.y.z) in Depends
     let min_r_version = desc
@@ -564,8 +576,7 @@ fn metrics_portability(desc: &BTreeMap<String, String>, root: &Path, files: &[St
     Port {
         system_requirements_count,
         cxx_standard_required,
-        nonportable_compiler_flags,
-        nonportable_compiler_flags_json: found_flags,
+        nonportable_compiler_flags: makevars.map(|_| found_flags),
         min_r_version,
     }
 }
@@ -574,6 +585,24 @@ fn metrics_portability(desc: &BTreeMap<String, String>, root: &Path, files: &[St
 
 fn exists(files: &[String], p: &str) -> bool {
     files.iter().any(|f| f == p)
+}
+
+/// Whether one of `answers` is yes. None when none is and one of them is not known.
+fn any_known(answers: impl IntoIterator<Item = Option<bool>>) -> Option<bool> {
+    let mut any = Some(false);
+    for answer in answers {
+        match answer {
+            Some(true) => return answer,
+            Some(false) => {}
+            None => any = None,
+        }
+    }
+    any
+}
+
+/// The text of each file, or None when one of them could not be read.
+fn read_all(root: &Path, paths: &[&str]) -> Option<Vec<String>> {
+    paths.iter().map(|p| read(root, p)).collect()
 }
 
 fn loc_sum(root: &Path, paths: &[&str]) -> usize {
@@ -601,19 +630,13 @@ fn yaml_inline_array(content: &str, key: &str) -> Vec<String> {
 }
 
 /// Distinct (os, r-version) matrix combinations across GHA workflow files.
-fn gha_matrix_breadth(root: &Path, ci_yml: &[&str]) -> i64 {
-    if ci_yml.is_empty() {
-        return 0;
-    }
+/// None when one of them could not be read.
+fn gha_matrix_breadth(root: &Path, ci_yml: &[&str]) -> Option<i64> {
     let pair_re = regex!(r"\{[^}\n]*\bos:\s*[^}\n]+\}");
     let os_re = regex!(r#"\bos:\s*['"]?([^,'"{}\s]+)"#);
     let r_re = regex!(r#"\br(?:-version)?:\s*['"]?([^,'"{}\s]+)"#);
     let mut max_b = 0i64;
-    for f in ci_yml {
-        let Some(content) = read(root, f) else { continue };
-        if content.is_empty() {
-            continue;
-        }
+    for content in read_all(root, ci_yml)? {
         let os_vals = yaml_inline_array(&content, "os");
         let r_vals = yaml_inline_array(&content, "r(?:-version)?");
         let cross = if !os_vals.is_empty() && !r_vals.is_empty() {
@@ -635,7 +658,7 @@ fn gha_matrix_breadth(root: &Path, ci_yml: &[&str]) -> i64 {
         combos.retain(|c| seen.insert(c.clone()));
         max_b = max_b.max(cross.max(combos.len() as i64));
     }
-    max_b
+    Some(max_b)
 }
 
 struct Tests {
@@ -657,8 +680,7 @@ fn metrics_tests(
     let test_files = find_files(files, r"^tests/");
     let has_tests = !test_files.is_empty();
 
-    let r_files = find_files(files, r"^R/");
-    let loc_r = loc_sum(root, &r_files);
+    let loc_r = loc_sum(root, &r_files(files));
     let loc_tests = loc_sum(root, &test_files);
     let test_to_code_ratio = (loc_r != 0).then(|| loc_tests as f64 / loc_r as f64);
 
@@ -805,7 +827,7 @@ fn metrics_functions(
     has_ns: bool,
     package: &str,
 ) -> Functions {
-    let r_files = find_files(files, r"^R/.*\.[Rr]$");
+    let r_files = r_files(files);
     let lookup = build_fn_lookup(root, &r_files);
 
     let n_exports = exported.map(|names| names.len() as i64).filter(|_| has_ns);
@@ -1028,8 +1050,7 @@ fn metrics_docs(
 
     // ---- 7. readme_prose_length --------------------------------------------------
     let readme_prose_length = {
-        readme.map(|p| {
-            let text = read(root, p).unwrap_or_default();
+        readme.and_then(|p| read(root, p)).map(|text| {
             if text.is_empty() {
                 0i64
             } else {
@@ -1053,8 +1074,7 @@ fn metrics_docs(
     let news_structure_quality = {
         // Its Markdown and bullet heuristics say nothing about Rd.
         let npath = news_file.filter(|p| *p != "inst/NEWS.Rd");
-        npath.map(|p| {
-            let text = read(root, p).unwrap_or_default();
+        npath.and_then(|p| read(root, p)).map(|text| {
             if text.trim().is_empty() {
                 0.0
             } else {
@@ -1228,7 +1248,7 @@ fn body_has_on_exit(body: &[String], on_exit_re: &regex::Regex) -> bool {
 
 fn metrics_health(_desc: &BTreeMap<String, String>, root: &Path, files: &[String]) -> Health {
     // ---- R/ file inventory ----
-    let r_files = find_files(files, r"^R/.*\.R$");
+    let r_files = r_files(files);
     let mut r_loc: i64 = 0;
     let mut file_lines: Vec<Vec<String>> = Vec::new();
     for &f in &r_files {
@@ -1694,11 +1714,11 @@ fn metrics_meta(desc: &BTreeMap<String, String>, _root: &Path, _files: &[String]
 #[derive(serde::Serialize)]
 struct InstallTimeSideEffectSurface {
     configure_files: Vec<String>,
-    configure_loc: i64,
+    configure_loc: Option<i64>,
     #[serde(rename = "onLoad_file_write")]
-    onload_file_write: bool,
+    onload_file_write: Option<bool>,
     #[serde(rename = "onLoad_network")]
-    onload_network: bool,
+    onload_network: Option<bool>,
 }
 
 #[derive(serde::Serialize)]
@@ -1714,12 +1734,12 @@ struct BundledThirdPartyCode {
 }
 
 struct Security {
-    unsafe_pattern_score: i64,
+    unsafe_pattern_score: Option<i64>,
     install_time_side_effect_surface: InstallTimeSideEffectSurface,
     dep_constraint_coverage: Option<f64>,
     non_registry_remotes: NonRegistryRemotes,
     secret_pattern_count: i64,
-    compiled_external_lib_exposure: serde_json::Value,
+    compiled_external_lib_exposure: Option<serde_json::Value>,
     bundled_third_party_code: BundledThirdPartyCode,
 }
 
@@ -1734,8 +1754,8 @@ fn unbox_str_vec(v: Vec<String>) -> serde_json::Value {
     }
 }
 
-fn metrics_security(desc: &BTreeMap<String, String>, root: &Path, files: &[String]) -> Security {
-    let r_files = find_files(files, r"^R/.*\.R$");
+fn metrics_security(desc: &BTreeMap<String, String>, root: &Path, files: &[String], r_known: bool) -> Security {
+    let r_files = r_files(files);
 
     // shared regexes for (1) unsafe_pattern_score and (2) install-time surface
     let eval_parse_re = regex!(r"eval\s*\(\s*parse\s*\(\s*text\s*=");
@@ -1801,17 +1821,13 @@ fn metrics_security(desc: &BTreeMap<String, String>, root: &Path, files: &[Strin
         .filter(|n| exists(files, n))
         .map(|s| s.to_string())
         .collect();
-    let configure_loc: i64 = cfg_present
-        .iter()
-        .filter_map(|f| read(root, f))
-        .map(|c| loc(&c) as i64)
-        .sum();
+    let configure_loc = cfg_present.iter().map(|f| read(root, f).map(|c| loc(&c) as i64)).sum();
 
     let install_time_side_effect_surface = InstallTimeSideEffectSurface {
         configure_files: cfg_present,
         configure_loc,
-        onload_file_write,
-        onload_network,
+        onload_file_write: r_known.then_some(onload_file_write),
+        onload_network: r_known.then_some(onload_network),
     };
 
     // 3. dep_constraint_coverage: fraction of Imports+Depends (excl. "R") with an explicit >= bound
@@ -1902,26 +1918,21 @@ fn metrics_security(desc: &BTreeMap<String, String>, root: &Path, files: &[Strin
     ];
     let flag_re = regex!(r"-l[A-Za-z][A-Za-z0-9_-]*");
     let ac_re = regex!(r"AC_CHECK_LIB\s*\(\s*([A-Za-z][A-Za-z0-9_-]*)");
+    let present: Vec<&str> = src_cfg_files.into_iter().filter(|f| exists(files, f)).collect();
+    let src_cfg = read_all(root, &present);
     let mut all_libs: Vec<String> = Vec::new();
-    for f in src_cfg_files {
-        if !exists(files, f) {
-            continue;
-        }
-        let Some(content) = read(root, f) else { continue };
-        if content.is_empty() {
-            continue;
-        }
-        for m in flag_re.find_iter(&content) {
+    for content in src_cfg.iter().flatten() {
+        for m in flag_re.find_iter(content) {
             let lib = m.as_str().strip_prefix("-l").unwrap_or(m.as_str());
             all_libs.push(lib.to_string());
         }
-        for c in ac_re.captures_iter(&content) {
+        for c in ac_re.captures_iter(content) {
             all_libs.push(c[1].to_string());
         }
     }
     let mut seen = std::collections::HashSet::new();
     all_libs.retain(|l| seen.insert(l.clone()));
-    let compiled_external_lib_exposure = unbox_str_vec(all_libs);
+    let compiled_external_lib_exposure = src_cfg.map(|_| unbox_str_vec(all_libs));
 
     // 7. bundled_third_party_code
     const KNOWN_VENDORED: &[&str] = &[
@@ -1951,7 +1962,7 @@ fn metrics_security(desc: &BTreeMap<String, String>, root: &Path, files: &[Strin
     let bundled_third_party_code = BundledThirdPartyCode { detected, files: found };
 
     Security {
-        unsafe_pattern_score,
+        unsafe_pattern_score: r_known.then_some(unsafe_pattern_score),
         install_time_side_effect_surface,
         dep_constraint_coverage,
         non_registry_remotes,
@@ -2065,8 +2076,11 @@ struct FnStat {
     loc: usize,
     n_params: i64,
     cyclocomp: i64,
-    calls: Vec<String>,
+    /// The functions it calls, but for those it takes from another package by `pkg::`.
+    calls: BTreeSet<String>,
     native_calls: Vec<String>,
+    /// It calls .Deprecated(), .Defunct() or lifecycle::deprecate_*().
+    deprecated: bool,
     /// Its source has a call that captures or evaluates an expression.
     nse: bool,
 }
@@ -2087,17 +2101,67 @@ struct Oo {
     uses_usemethod: bool,
 }
 
+/// The name a symbol or a string gives, or either after `pkg::`, without its quotes or backticks.
+fn name_of(n: tree_sitter::Node, bytes: &[u8]) -> Option<String> {
+    let n = if n.kind() == "namespace_operator" { n.child_by_field_name("rhs")? } else { n };
+    let text = n.utf8_text(bytes).ok()?;
+    matches!(n.kind(), "identifier" | "string").then(|| unquoted(text).to_string())
+}
+
 fn call_fn_name(call: &tree_sitter::Node, bytes: &[u8]) -> Option<String> {
-    let f = call.child_by_field_name("function")?;
-    match f.kind() {
-        "identifier" => f.utf8_text(bytes).ok().map(str::to_string),
-        // e.g. R6::R6Class -> take the rhs symbol
-        "namespace_operator" => f
-            .child_by_field_name("rhs")
-            .and_then(|r| r.utf8_text(bytes).ok())
-            .map(str::to_string),
+    name_of(call.child_by_field_name("function")?, bytes)
+}
+
+/// Whether the call is `pkg::name()` or `pkg:::name()` with a `pkg` that is not `package`.
+fn calls_another_package(call: &tree_sitter::Node, bytes: &[u8], package: &str) -> bool {
+    call.child_by_field_name("function")
+        .filter(|f| f.kind() == "namespace_operator" && call.kind() == "call")
+        .and_then(|f| f.child_by_field_name("lhs"))
+        .is_some_and(|pkg| pkg.utf8_text(bytes).is_ok_and(|name| unquoted(name) != package))
+}
+
+/// The function R looks up to evaluate `n`: that of a call, or the one named as an operator is.
+fn called_name(n: &tree_sitter::Node, bytes: &[u8]) -> Option<String> {
+    let operator = match n.kind() {
+        "call" => return call_fn_name(n, bytes),
+        "subset" => "[",
+        "subset2" => "[[",
+        _ => n.child_by_field_name("operator")?.utf8_text(bytes).ok()?,
+    };
+    // What the parser makes of the others.
+    match operator {
+        "->" => Some("<-".into()),
+        "->>" => Some("<<-".into()),
+        "**" => Some("^".into()),
+        "|>" => None,
+        _ => Some(operator.into()),
+    }
+}
+
+/// The two sides of an assignment: what is assigned to, and the value.
+fn assignment<'a>(n: tree_sitter::Node<'a>, bytes: &[u8]) -> Option<(tree_sitter::Node<'a>, tree_sitter::Node<'a>)> {
+    let (lhs, rhs) = (n.child_by_field_name("lhs")?, n.child_by_field_name("rhs")?);
+    match n.child_by_field_name("operator")?.utf8_text(bytes).ok()? {
+        "<-" | "<<-" | "=" => Some((lhs, rhs)),
+        "->" | "->>" => Some((rhs, lhs)),
         _ => None,
     }
+}
+
+/// The part of `n` that is assigned to: the target of an assignment and, where `n` is itself
+/// `assigned` to, its first argument, which is `x` in `f(x) <- v`.
+fn assigned_part<'a>(n: tree_sitter::Node<'a>, assigned: bool, bytes: &[u8]) -> Option<tree_sitter::Node<'a>> {
+    if !assigned {
+        return assignment(n, bytes).map(|(target, _)| target);
+    }
+    n.child_by_field_name(match n.kind() {
+        "call" => "arguments",
+        "arguments" => "argument",
+        "argument" => "value",
+        "subset" | "subset2" => "function",
+        "extract_operator" => "lhs",
+        _ => return None,
+    })
 }
 
 /// Cyclomatic complexity: 1 + decision points (if/for/while/repeat, && and ||).
@@ -2161,7 +2225,7 @@ fn metrics_nexpr(root: &Path, files: &[String], parser: &mut Parser) -> Option<f
         "namespace_operator",
     ];
     let mut counts: Vec<i64> = Vec::new();
-    for f in find_files(files, r"^R/.*\.[Rr]$") {
+    for f in r_files(files) {
         let Some(content) = read(root, &f) else { continue };
         let Some(tree) = parser.parse(&content, None) else { continue };
         let n_lines = content.lines().count().max(1);
@@ -2323,29 +2387,8 @@ fn collect_src_function_names(root: &Path, files: &[String]) -> std::collections
 
 /// The R-visible routine name / symbol from the first argument of a native call.
 fn first_arg_symbol(args: tree_sitter::Node, bytes: &[u8]) -> Option<String> {
-    let mut c = args.walk();
-    for ch in args.children(&mut c) {
-        if ch.kind() != "argument" {
-            continue;
-        }
-        let val = ch.child_by_field_name("value")?;
-        return match val.kind() {
-            "string" => {
-                let mut cc = val.walk();
-                val.children(&mut cc)
-                    .find(|x| x.kind() == "string_content")
-                    .and_then(|x| x.utf8_text(bytes).ok())
-                    .map(String::from)
-            }
-            "identifier" => val.utf8_text(bytes).ok().map(String::from),
-            "namespace_operator" => val
-                .child_by_field_name("rhs")
-                .and_then(|x| x.utf8_text(bytes).ok())
-                .map(String::from),
-            _ => None,
-        };
-    }
-    None
+    let first = args.child_by_field_name("argument")?.child_by_field_name("value")?;
+    name_of(first, bytes).filter(|name| !name.is_empty())
 }
 
 struct NativeGraph {
@@ -2764,21 +2807,11 @@ fn scan_src(root: &Path, files: &[String], cache: &mut cache::Cache) -> SrcScan 
 /// The names a top-level statement assigns to: every one of `a <- b <- 1`, and `a` of `1 -> a`.
 /// None for `x$a <- 1`, which changes x.
 fn assigned_names(statement: tree_sitter::Node, bytes: &[u8], names: &mut std::collections::BTreeSet<String>) {
-    if statement.kind() != "binary_operator" {
-        return;
-    }
-    let side = |field| statement.child_by_field_name(field);
-    let (target, value) = match side("operator").and_then(|o| o.utf8_text(bytes).ok()) {
-        Some("<-" | "<<-" | "=") => (side("lhs"), side("rhs")),
-        Some("->" | "->>") => (side("rhs"), side("lhs")),
-        _ => return,
-    };
-    if let Some(name) = target.filter(|t| defines_name(*t)).and_then(|t| t.utf8_text(bytes).ok()) {
+    let Some((target, value)) = assignment(statement, bytes) else { return };
+    if let Some(name) = target.utf8_text(bytes).ok().filter(|_| defines_name(target)) {
         names.insert(unquoted(name).to_string());
     }
-    if let Some(value) = value {
-        assigned_names(value, bytes, names);
-    }
+    assigned_names(value, bytes, names);
 }
 
 /// Whether assigning to `target` defines a name in the namespace.
@@ -2795,9 +2828,10 @@ fn metrics_ast(
     root: &Path,
     files: &[String],
     rule: &exports::ExportRule,
+    package: &str,
     parser: &mut Parser,
 ) -> (Vec<FnStat>, std::collections::BTreeSet<String>, Oo) {
-    let r_files = find_files(files, r"^R/.*\.[Rr]$");
+    let r_files = r_files(files);
     let mut fns = Vec::new();
     let mut defined = std::collections::BTreeSet::new();
     let mut oo = Oo::default();
@@ -2850,27 +2884,40 @@ fn metrics_ast(
                     p.children(&mut pc).filter(|c| c.kind() == "parameter").count() as i64
                 })
                 .unwrap_or(0);
-            // call sites within this function's body (for the call-network)
-            let mut calls = Vec::new();
+            // What this function calls. R evaluates `g(f(x)) <- v` as calls of f, `g<-` and `f<-`, so each
+            // part goes with whether its value is taken and whether it is assigned to.
+            let mut calls = BTreeSet::new();
             let mut native_calls = Vec::new();
-            let mut bst = vec![rhs];
-            while let Some(n) = bst.pop() {
-                if n.kind() == "call" {
-                    if let Some(cn) = call_fn_name(&n, bytes) {
-                        // a native call also carries its routine symbol (the R->C bridge)
-                        if matches!(cn.as_str(), ".Call" | ".C" | ".Fortran" | ".External" | ".External2") {
-                            if let Some(args) = n.child_by_field_name("arguments") {
-                                if let Some(sym) = first_arg_symbol(args, bytes) {
-                                    native_calls.push(sym);
-                                }
+            let mut deprecated = false;
+            let mut bst = vec![(rhs, true, false)];
+            while let Some((n, taken, assigned)) = bst.pop() {
+                if let Some(cn) = called_name(&n, bytes) {
+                    // a native call also carries its routine symbol (the R->C bridge)
+                    if matches!(cn.as_str(), ".Call" | ".C" | ".Fortran" | ".External" | ".External2") {
+                        if let Some(args) = n.child_by_field_name("arguments") {
+                            if let Some(sym) = first_arg_symbol(args, bytes) {
+                                native_calls.push(sym);
                             }
                         }
-                        calls.push(cn);
+                    }
+                    deprecated |= matches!(
+                        cn.as_str(),
+                        ".Deprecated" | ".Defunct" | "deprecate_soft" | "deprecate_warn" | "deprecate_stop"
+                    );
+                    if !calls_another_package(&n, bytes, package) {
+                        if assigned {
+                            calls.insert(format!("{cn}<-"));
+                        }
+                        if taken {
+                            calls.insert(cn);
+                        }
                     }
                 }
+                let target = assigned_part(n, assigned, bytes);
                 let mut c = n.walk();
                 for ch in n.children(&mut c) {
-                    bst.push(ch);
+                    let is_target = target == Some(ch);
+                    bst.push((ch, assigned || !is_target, is_target));
                 }
             }
             fns.push(FnStat {
@@ -2884,6 +2931,7 @@ fn metrics_ast(
                 cyclocomp: cyclocomp(rhs, bytes),
                 calls,
                 native_calls,
+                deprecated,
                 nse: rhs.utf8_text(bytes).is_ok_and(has_nse_call),
             });
         }
@@ -2902,9 +2950,13 @@ enum Lang {
     Other,
 }
 
-/// Family for a file extension, so extensions roll up into meaningful groups.
-fn ext_category(ext: &str) -> &'static str {
-    match ext.to_ascii_lowercase().as_str() {
+/// Family for a file, by its extension, so extensions roll up into meaningful groups.
+fn category(path: &str) -> &'static str {
+    // Elsewhere .q is no R code but what other programs write.
+    if is_r_file(path) {
+        return "code";
+    }
+    match file_ext(path).to_ascii_lowercase().as_str() {
         "r" | "c" | "cc" | "cpp" | "cxx" | "h" | "hpp" | "hxx" | "f" | "f90" | "f95" | "f03"
         | "f08" | "rs" | "py" | "java" | "scala" | "jl" | "go" | "sh" | "bash" | "pl" | "rb"
         | "lua" | "sql" | "stan" | "jags" | "bug" | "s" | "asm" => "code",
@@ -2920,6 +2972,9 @@ fn ext_category(ext: &str) -> &'static str {
 }
 
 fn lang_of(path: &str) -> Lang {
+    if is_r_file(path) {
+        return Lang::R;
+    }
     match path.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
         "r" => Lang::R,
         "c" | "cc" | "cpp" | "cxx" | "h" | "hpp" | "hxx" => Lang::C,
@@ -3011,10 +3066,10 @@ struct WhiteSpace {
 }
 
 fn metrics_whitespace(root: &Path, files: &[String]) -> WhiteSpace {
-    let subdir = |prefix: &str| -> (i64, i64, i64) {
+    let lines_of = |wanted: fn(&str) -> bool| -> (i64, i64, i64) {
         let (mut blank, mut comment, mut total) = (0i64, 0i64, 0i64);
         for f in files {
-            if !f.starts_with(prefix) || is_noncode(f) {
+            if !wanted(f) || is_noncode(f) {
                 continue;
             }
             let Some(c) = read(root, f) else { continue };
@@ -3026,9 +3081,9 @@ fn metrics_whitespace(root: &Path, files: &[String]) -> WhiteSpace {
         (blank, comment, total)
     };
     let rel = |blank: i64, total: i64| (total > 0).then(|| blank as f64 / total as f64);
-    let (br, cr, tr) = subdir("R/");
-    let (bs, cs, ts) = subdir("src/");
-    let (bt, ct, tt) = subdir("tests/");
+    let (br, cr, tr) = lines_of(is_r_file);
+    let (bs, cs, ts) = lines_of(|f| f.starts_with("src/"));
+    let (bt, ct, tt) = lines_of(|f| f.starts_with("tests/"));
     WhiteSpace {
         blank_lines_r: br,
         comment_lines_r: cr,
@@ -3039,7 +3094,7 @@ fn metrics_whitespace(root: &Path, files: &[String]) -> WhiteSpace {
         blank_lines_tests: bt,
         comment_lines_tests: ct,
         rel_space_tests: rel(bt, tt),
-        indentation: detect_indentation(root, &find_files(files, r"^R/.*\.[Rr]$")),
+        indentation: detect_indentation(root, &r_files(files)),
     }
 }
 
@@ -3152,7 +3207,7 @@ fn graph_from_calls(
 
 fn metrics_network(fns: &[FnStat]) -> (Network, Vec<(String, String)>) {
     let names: Vec<String> = fns.iter().map(|f| f.name.clone()).collect();
-    let calls: Vec<Vec<String>> = fns.iter().map(|f| f.calls.clone()).collect();
+    let calls: Vec<Vec<String>> = fns.iter().map(|f| f.calls.iter().cloned().collect()).collect();
     graph_from_calls(&names, &calls)
 }
 
@@ -3315,7 +3370,6 @@ fn print_parse_tree(f: &str, histogram: bool) {
 fn explain(dir: &str, kind: cli::InputKind) {
     let root = PathBuf::from(dir);
     let tree_files = list_files(&root);
-    open_namespace(&root, &tree_files, &mut r_parser());
     let desc = read(&root, "DESCRIPTION").map(|t| parse_dcf(&t)).unwrap_or_default();
     let package = desc.get("Package").map(|s| s.trim().to_string()).unwrap_or_default();
     let release = release_files::ReleaseList::for_input(&root, &tree_files, &package, kind);
@@ -3337,7 +3391,7 @@ fn explain(dir: &str, kind: cli::InputKind) {
         );
     }
     for v in vignettes::vignette_sources(&root, &files) {
-        let run = read_lossy(&root, &v).map(|t| {
+        let run = read(&root, &v).map(|t| {
             let orig = format!("{v}.orig");
             vignettes::classify(&v, &t, files.contains(&orig)).as_str()
         });
@@ -3372,7 +3426,6 @@ fn run() {
         }
         // The dataset records only, read from the tree as given.
         cli::Mode::Datasets(f) => {
-            open_namespace(Path::new(&f), &list_files(Path::new(&f)), &mut r_parser());
             for rec in rds::scan_package(Path::new(&f), &BTreeSet::new()) {
                 println!("{rec}");
             }
@@ -3389,7 +3442,6 @@ fn run() {
     let mut parser = r_parser();
     let root = PathBuf::from(&dir);
     let tree_files = list_files(&root);
-    let ns = open_namespace(&root, &tree_files, &mut parser);
     let desc = read(&root, "DESCRIPTION").map(|t| parse_dcf(&t)).unwrap_or_default();
     let release = release_files::ReleaseList::for_input(
         &root,
@@ -3408,7 +3460,7 @@ fn run() {
     let mut has_src = false;
 
     for f in &files {
-        let in_r = f.starts_with("R/");
+        let in_r = is_r_file(f);
         let in_src = is_src_file(f);
         let in_tests = f.starts_with("tests/");
         let in_docs = f.starts_with("man/");
@@ -3446,13 +3498,17 @@ fn run() {
     // inst/ web assets), distinct from the code-dir lang_breakdown. Flags
     // likely-minified/generated files (a very long single line).
     let mut all_lang: BTreeMap<String, usize> = BTreeMap::new();
+    // The same lines by family (code / documentation / data / config / web).
+    let mut language_categories: BTreeMap<&str, usize> = BTreeMap::new();
     let mut minified_asset_files = 0i64;
     for f in &files {
         if is_noncode(f) {
             continue;
         }
         let Some(content) = read(&root, f) else { continue };
-        *all_lang.entry(file_ext(f)).or_insert(0) += loc(&content);
+        let l = loc(&content);
+        *all_lang.entry(file_ext(f)).or_insert(0) += l;
+        *language_categories.entry(category(f)).or_insert(0) += l;
         if content.lines().any(|ln| ln.chars().count() > 2000) {
             minified_asset_files += 1;
         }
@@ -3463,11 +3519,6 @@ fn run() {
             "js" | "html" | "htm" | "css" | "ts" | "jsx" | "tsx" | "vue" | "scss" | "sass"
         )
     });
-    // Roll extensions up into families (code / documentation / data / config / web).
-    let mut language_categories: BTreeMap<String, usize> = BTreeMap::new();
-    for (ext, l) in &all_lang {
-        *language_categories.entry(ext_category(ext).to_string()).or_insert(0) += l;
-    }
 
     // --- DESCRIPTION ---
     let get = |k: &str| desc.get(k).cloned().unwrap_or_default();
@@ -3626,13 +3677,14 @@ fn run() {
     let version = get("Version");
 
     // --- NAMESPACE ---
-    let has_ns = exists(&files, "NAMESPACE");
-    let ns = if has_ns { ns } else { Namespace::default() };
+    let ns = exists(&files, "NAMESPACE").then(|| read(&root, "NAMESPACE")).flatten();
+    let has_ns = ns.is_some();
+    let ns = ns.map(|text| parse_namespace(&text, &mut parser)).unwrap_or_default();
     let t_r = std::time::Instant::now();
     let rule = exports::ExportRule::new(&ns.exports, &ns.patterns);
 
     // AST-derived per-function stats + OO kinds (new v2 metrics).
-    let (fn_stats, defined, oo) = metrics_ast(&root, &files, &rule, &mut parser);
+    let (fn_stats, defined, oo) = metrics_ast(&root, &files, &rule, &package, &mut parser);
     let exported = rule.exported(&ns.exports, &defined);
     let funcs = metrics_functions(&root, &files, exported.as_deref(), &fn_stats, &rule, has_ns, &package);
     // Without the whole list the help and test measures have no figure, which is what they give
@@ -3640,7 +3692,8 @@ fn run() {
     let known_exports = exported.as_deref().unwrap_or_default();
     let nexpr = metrics_nexpr(&root, &files, &mut parser);
     stats.ms_r += ms_since(t_r);
-    stats.files_r = find_files(&files, r"^R/.*\.[Rr]$").len() as u64;
+    let files_r = r_files(&files).len();
+    stats.files_r = files_r as u64;
     let fn_locs: Vec<i64> = fn_stats.iter().map(|f| f.loc as i64).collect();
     let fn_cyclos: Vec<i64> = fn_stats.iter().map(|f| f.cyclocomp).collect();
     let n_fns_r = fn_stats.len();
@@ -3654,7 +3707,7 @@ fn run() {
     let exp_params = of_fns(true, |f| f.n_params);
     let news_file = news::news_file(&files);
     let release_notes = news_file.and_then(|p| {
-        let text = read_lossy(&root, p)?;
+        let text = read(&root, p)?;
         news::release_notes(p, &text, &version, &package)
     });
     let ex = metrics_extra(&desc, &root, &files, news_file);
@@ -3676,12 +3729,7 @@ fn run() {
     stats.cache_errors = src_cache.stats.errors;
     stats.verify_mismatch = src_cache.stats.verify_mismatch;
 
-    // Deprecated R functions: body calls .Deprecated/.Defunct or lifecycle::deprecate_*.
-    let dep_calls = [".Deprecated", ".Defunct", "deprecate_soft", "deprecate_warn", "deprecate_stop"];
-    let n_deprecated_functions = fn_stats
-        .iter()
-        .filter(|f| f.calls.iter().any(|c| dep_calls.contains(&c.as_str())))
-        .count() as i64;
+    let n_deprecated_functions = fn_stats.iter().filter(|f| f.deprecated).count() as i64;
     // LOC per function split by exported vs internal.
     let exp_locs = of_fns(true, |f| f.loc as i64);
     let int_locs = of_fns(false, |f| f.loc as i64);
@@ -3711,7 +3759,7 @@ fn run() {
     let ga_re = regex!(r"<<-");
     let (mut n_native_calls, mut n_library_calls, mut n_internal_calls, mut n_global_assign) =
         (0i64, 0i64, 0i64, 0i64);
-    for f in &find_files(&files, r"^R/.*\.[Rr]$") {
+    for f in r_files(&files) {
         let Some(c) = read(&root, f) else { continue };
         n_native_calls += native_re.find_iter(&c).count() as i64;
         n_library_calls += library_re.find_iter(&c).count() as i64;
@@ -3736,32 +3784,29 @@ fn run() {
     let bucket = |v: i64| (exc.pages > 0).then_some(v);
     let health = metrics_health(&desc, &root, &files);
     let meta = metrics_meta(&desc, &root, &files);
-    let security = metrics_security(&desc, &root, &files);
+    let r_known = r_code_is_known(&root, &files);
+    let in_r_code = |n: i64| r_known.then_some(n);
+    let security = metrics_security(&desc, &root, &files, r_known);
     let practices = repo_practices::metrics_repo_practices(&root, &tree_files, kind);
-    let cit = exists(&files, "inst/CITATION").then(|| match std::fs::read(root.join("inst/CITATION")) {
-        Ok(bytes) => citation::read_citation(&bytes, &desc),
-        Err(_) => citation::Citation::parse_error(),
+    let cit = exists(&files, "inst/CITATION").then(|| match read(&root, "inst/CITATION") {
+        Some(text) => citation::read_citation(&text, &desc),
+        None => citation::Citation::parse_error(),
     });
 
     // --- additional static signals ---
     // OpenMP: SystemRequirements, Makevars -fopenmp, or a src #pragma omp / _OPENMP.
-    let uses_openmp = desc
-        .get("SystemRequirements")
-        .map(|s| s.to_lowercase().contains("openmp"))
-        .unwrap_or(false)
-        || find_files(&files, r"^src/Makevars(\.win)?$")
-            .iter()
-            .any(|f| read(&root, f).map(|c| c.contains("-fopenmp")).unwrap_or(false))
-        || files.iter().filter(|f| is_src_file(f)).any(|f| {
-            read(&root, f)
-                .map(|c| c.contains("#pragma omp") || c.contains("_OPENMP"))
-                .unwrap_or(false)
-        });
+    let sysreq_openmp = desc.get("SystemRequirements").is_some_and(|s| s.to_lowercase().contains("openmp"));
+    let has_any = |f: &str, words: &[&str]| read(&root, f).map(|c| words.iter().any(|w| c.contains(w)));
+    let makevars = find_files(&files, r"^src/Makevars(\.win)?$");
+    let uses_openmp = any_known(
+        std::iter::once(Some(sysreq_openmp))
+            .chain(makevars.iter().map(|f| has_any(f, &["-fopenmp"])))
+            .chain(files.iter().filter(|f| is_src_file(f)).map(|f| has_any(f, &["#pragma omp", "_OPENMP"]))),
+    );
 
     let vig = vignettes::vignette_facts(&root, &files);
     let num_demos = find_files(&files, r"^demo/.*\.[Rr]$").len();
     let count_prefix = |p: &str| files.iter().filter(|f| f.starts_with(p)).count();
-    let files_r = count_prefix("R/");
     let files_src = count_prefix("src/");
     let files_tests = count_prefix("tests/");
     let files_inst = count_prefix("inst/include/"); // inst counts only inst/include
@@ -3821,8 +3866,8 @@ fn run() {
         "min_r_version": port.min_r_version,
         "system_requirements_count": port.system_requirements_count,
         "cxx_standard_required": port.cxx_standard_required,
-        "nonportable_compiler_flags": port.nonportable_compiler_flags,
-        "nonportable_compiler_flags_json": port.nonportable_compiler_flags_json,
+        "nonportable_compiler_flags": port.nonportable_compiler_flags.as_ref().map(Vec::len),
+        "nonportable_compiler_flags_json": port.nonportable_compiler_flags,
         "has_vignettes": !vig.sources.is_empty(),
         "vignette_dynamic": vig.dynamic,
         "vignette_eval_gated": vig.eval_gated,
@@ -3907,8 +3952,8 @@ fn run() {
         "n_internal": funcs.n_internal,
         "nse_surface_n": funcs.nse_surface_n,
         "nse_surface_frac": funcs.nse_surface_frac,
-        "triple_colon_count": funcs.triple_colon_count,
-        "triple_colon_pkgs": funcs.triple_colon_pkgs,
+        "triple_colon_count": in_r_code(funcs.triple_colon_count),
+        "triple_colon_pkgs": in_r_code(funcs.triple_colon_pkgs),
         "n_fns_r": n_fns_r,
         "n_fns_r_exported": n_fns_r_exported,
         "n_fns_r_not_exported": n_fns_r_exported.map(|n| n_fns_r as i64 - n),
@@ -3935,7 +3980,7 @@ fn run() {
         "sysreq_has_java": sysreq_has_java,
         "sysreq_has_gnu_make": sysreq_has_gnu_make,
         "sysreq_components": sysreq_components,
-        "n_native_calls": n_native_calls,
+        "n_native_calls": in_r_code(n_native_calls),
         "n_native_call_sites": ng.n_native_call_sites,
         "n_native_edges": ng.n_native_edges,
         "n_native_targets": ng.n_native_targets,
@@ -3955,9 +4000,9 @@ fn run() {
         "fnet_n_clusters": fnet.n_clusters,
         "fnet_node_degree_max": fnet.node_degree_max,
         "fnet_betweenness_max": fnet.betweenness_max,
-        "n_library_calls_in_r": n_library_calls,
-        "n_internal_calls": n_internal_calls,
-        "n_global_assign": n_global_assign,
+        "n_library_calls_in_r": in_r_code(n_library_calls),
+        "n_internal_calls": in_r_code(n_internal_calls),
+        "n_global_assign": in_r_code(n_global_assign),
         "n_s4_classes": oo.s4_classes,
         "n_s4_generics": oo.s4_generics,
         "n_s4_methods": oo.s4_methods,
@@ -4553,7 +4598,7 @@ mod tests {
         let scan = scan_src(&root, &files, &mut cache::Cache::new(None, false));
         assert!(scan.names.contains("vendored_c") && scan.names.contains("vendored_rs"), "names take vendored files");
         assert!(scan.fns.n_files >= 10, "the pool parses: {:?}", scan.fns);
-        assert!(!scan.names.contains("latin"), "a non-UTF-8 file is skipped");
+        assert!(scan.names.contains("latin"), "a file that is not UTF-8 is read");
         assert_scan_matches_the_old_passes(&root);
         let _ = std::fs::remove_dir_all(&root);
 

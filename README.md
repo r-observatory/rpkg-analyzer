@@ -285,6 +285,15 @@ names), `datasets` (object names from `data/datalist` or file stems),
 `num_vignettes`, `num_demos`, `files_r`, `files_src`, `files_tests`,
 `files_inst` (`inst/include` only), `files_vignettes`.
 
+The package's R code is the files R reads: those in `R/`, `R/unix` and `R/windows` whose name
+begins with an ASCII letter or digit and ends in `.R`, `.r`, `.S`, `.s` or `.q`. `files_r`,
+`loc_r` and every other figure about the R code read these and no others, so `R/sysdata.rda`, a
+README in `R/` and any other subdirectory of `R/` count nowhere among them. (R's own packages had
+`R/mac` and `R/aqua` up to R 2.8, and these are read too.) Up to 0.5.3 the
+functions came from the `.R` and `.r` files anywhere under `R/`, the figures per 1,000 lines and
+`unsafe_pattern_score` from the `.R` files alone, `files_r` counted every file under `R/` and
+`loc_r` the lines of every text file there.
+
 ### R functions
 
 `n_fns_r`, `n_fns_r_exported`, `n_fns_r_not_exported`; `loc_per_fn_mean/median`
@@ -305,17 +314,25 @@ A name in `export()` is the name R reads: `export(foo)`, `export("foo")`, `expor
 single quotes or backticks kept them, so it matched no function. An argument that is not one name,
 such as `new = old`, stays as it is written.
 
-A NAMESPACE that is not UTF-8 is read as Latin-1 when DESCRIPTION's `Encoding` says so, as R does.
-With any other `Encoding`, or none, the bytes that are not UTF-8 are replaced, which loses no name
-written in ASCII. Up to 0.5.2 such a package exported nothing.
+A file that is not UTF-8 is read as Latin-1 when DESCRIPTION's `Encoding` says so, as R does. An Rd
+file's own `\encoding{}` comes before it, as in R. The names are `latin1`, `ISO-8859-1`,
+`ISO8859-1`, `ISO_8859-1`, `CP1252` and `windows-1252`, in any case, and all of them give the bytes
+0x80 to 0x9F the letters of Windows-1252, as R does when it shows a string marked as latin1. With any
+other encoding, or none, the bytes that are not UTF-8 are replaced, which loses no line and no name
+written in ASCII; R keeps such bytes when no encoding is given, and converts from any encoding its
+`iconv()` knows.
 
-In a package whose NAMESPACE is not UTF-8, or has an `exportPattern()`, the DESCRIPTION, R, Rd and
-compiled files that are not UTF-8 are decoded the same way. An Rd file's own `\encoding{}` comes
-before DESCRIPTION's `Encoding`, as in R. In every other package such a file is still skipped: its
-lines and functions are not counted, `roxygen_doc_coverage` finds no name in its help page, and
-DESCRIPTION's fields are missing. The two kinds of package are those whose exports 0.5.2 did not know, and 0.5.3 changes
-only them and packages with quoted names in `export()`, so rows of any other package need no new
-run.
+A file that is not UTF-8 is no text, but UTF-16 or a binary file, when it holds a NUL byte or when more
+than one byte in a hundred is another control character that text does not have. Its lines count nowhere. Where a figure is about one file, or a few, and one of them could not be read, it is
+null: `readme_prose_length`, `news_structure_quality`, `news_up_to_date`, `license_file_completeness`,
+`cxx_standard_required`, `nonportable_compiler_flags`, `compiled_external_lib_exposure`,
+`configure_loc` in `install_time_side_effect_surface`, `ci_matrix_breadth`, `n_exports`, and, when no
+other file says yes, `uses_openmp` and `ci_pr_gated`.
+
+Up to 0.5.3 only DESCRIPTION, NAMESPACE, R, Rd and compiled files were read so, and only in a package
+whose NAMESPACE was not UTF-8 or had an `exportPattern()`. Most figures skipped any other file that was
+not UTF-8: its lines and functions did not count, a Makevars gave no flag, library or standard, a
+README had 0 words, and a DESCRIPTION left the package without a name, a license and its other fields.
 
 What each figure counts:
 
@@ -402,7 +419,7 @@ own rule rather than inheriting one baked in here.
 
 `all_languages` (LOC by extension over the whole package, including `inst/`),
 `language_categories` (rollup into code / documentation / data / config / web /
-other), `has_web_assets`, `minified_asset_files`, `nexpr` (median expression
+other; a `.q` file is code only where it is the package's R code), `has_web_assets`, `minified_asset_files`, `nexpr` (median expression
 nodes per code line).
 
 ### Whitespace and style, per subdirectory
@@ -412,8 +429,15 @@ nodes per code line).
 
 ### Call network
 
-Syntactic R call graph (an edge is one function calling another package
-function). `net_n_nodes`, `net_n_edges`, `net_n_clusters`, `net_n_isolated`,
+Syntactic R call graph (an edge is one function calling another function of the
+package, by the name R looks up). `pkg::name()` and `pkg:::name()` make an edge only
+where `pkg` is the package itself. A name may be in quotes or backticks. An operator is
+a call of the function with exactly its name, so `x %+% y` calls `` `%+%` `` and `x[1]`
+calls `` `[` `` where the package defines them; methods such as `` `[.money` `` are not
+looked for. `f(x) <- v` calls `` `f<-` `` and not `f`, and `g(f(x)) <- v` calls `f`,
+`` `g<-` `` and `` `f<-` ``. Up to 0.5.3 `base::union()` was a call of the package's own
+`union`, `f(x) <- v` one of `f`, and operators, replacement functions and names in quotes
+or backticks were not seen. `net_n_nodes`, `net_n_edges`, `net_n_clusters`, `net_n_isolated`,
 `net_node_degree_mean/median/max`, `net_n_terminal_nodes`,
 `net_betweenness_mean/median/max` (Brandes betweenness). Definitions are our own.
 
@@ -423,7 +447,8 @@ using the string routine name, a `C_`-stripped symbol, and the C registration
 table (`R_CallMethodDef` and friends). `n_native_call_sites` (total),
 `n_native_edges` (resolved), `n_native_targets` (distinct compiled functions
 reached), `native_resolution_rate`. On data.table all 178 sites resolve to 108 C
-functions.
+functions. Up to 0.5.3 a routine in backticks, `` .Call(`_pkg_f`, x) `` as Rcpp and
+cpp11 write it, was found nowhere, so such packages had a rate near 0.
 
 The compiled side has its own internal call graphs, built the same way from
 tree-sitter (no ctags/gtags). `cnet_*` (combined C/C++), `rnet_*` (Rust), and
@@ -438,6 +463,14 @@ each compiled language internally) is covered without external tooling.
 `n_native_calls` (`.Call`/`.C`/`.Fortran`/`.External`), `n_library_calls_in_r`
 (`library`/`require` in package code), `n_internal_calls` (`.Internal`),
 `n_global_assign` (`<<-`).
+
+These four, `triple_colon_count`, `triple_colon_pkgs`, `unsafe_pattern_score` and the two `onLoad_`
+entries of `install_time_side_effect_surface` are null when the package has R code and none of its
+files could be opened, such as a link to a file that is not there. In a package with no R code they
+are 0 or false, because the release holds none of what they count. The figures per 1,000 lines of R
+code (`global_state_write_density`, `deprecated_idiom_density`, `debug_artifact_density`) are null in
+both cases: there is no line to count by. Up to 0.5.3 the counts and the score were 0 where nothing
+had been read.
 
 ### SystemRequirements
 
@@ -456,7 +489,9 @@ they hold files but none names a framework. `test_frameworks_used` lists every f
 hit, `test_frameworks_declared` the ones named in Suggests. `n_test_units` counts the primary
 framework's unit, named in `test_unit`: `test_block` (testthat `test_that()` and `it()`),
 `expectation` (tinytest `expect_*()`, testit `assert()`), `test_function` (RUnit `test*`
-functions), `script_file` (`tests/*.R`). `n_rout_save` counts `tests/*.Rout.save`.
+functions), `script_file` (`tests/*.R`, and `tests/*.Rin`, which R runs to write one: `a.Rin` with
+its `a.R` beside it is one script).
+`n_rout_save` counts `tests/*.Rout.save`.
 
 For testthat, `n_test_blocks` counts blocks and `n_test_blocks_cran_skipped` those CRAN skips:
 a block calling `skip_on_cran()`, `skip_if_offline()` or a top-level function in a helper,
@@ -514,15 +549,14 @@ from `roxygen_doc_coverage`. An `\alias`, `\value` or `\references` in a comment
 
 ### Citation file and references
 
-`has_citation` is `inst/CITATION` in the release. The file is decoded as UTF-8, or Latin-1 when
-DESCRIPTION declares it, parsed and never evaluated. `citation_read` is `literal`, `meta` (it
-reads DESCRIPTION fields through `meta$`), `needs_eval` (any other call, assignment or free
-symbol) or `parse_error`. `citation_n_entries`, `citation_bibtype` (JSON array, lowercase),
-`citation_kind` (`publication` or `software_only`), `citation_dois` (JSON array, normalised)
-and `citation_venue` (JSON array of `jss`, `rjournal`, `joss`, `other`; CRAN package and Zenodo
-DOIs are no venue). An empty DOI list claims "no DOI" only on `literal` and `meta` reads; a
-`needs_eval` read with none leaves both NULL. `has_rd_bibliography` is `inst/REFERENCES.bib` or
-`inst/REFERENCES.R` in the release.
+`has_citation` is `inst/CITATION` in the release. The file is parsed and never evaluated.
+`citation_read` is `literal`, `meta` (it reads DESCRIPTION fields through `meta$`), `needs_eval`
+(any other call, assignment or free symbol) or `parse_error`. `citation_n_entries`,
+`citation_bibtype` (JSON array, lowercase), `citation_kind` (`publication` or `software_only`),
+`citation_dois` (JSON array, normalised) and `citation_venue` (JSON array of `jss`, `rjournal`,
+`joss`, `other`; CRAN package and Zenodo DOIs are no venue). An empty DOI list claims "no DOI"
+only on `literal` and `meta` reads; a `needs_eval` read with none leaves both NULL.
+`has_rd_bibliography` is `inst/REFERENCES.bib` or `inst/REFERENCES.R` in the release.
 
 ### README, NEWS and vignettes
 
@@ -535,8 +569,10 @@ at the root of the release; it has no parent column, and NULL means the release 
 them. `release_notes_source` says which reader found a section for the analysed version, whose
 text is the `release_notes` record.
 
-A vignette source sits directly under `vignettes/`: `.Rnw` and `.Snw` count on their own, other
-engines only with `\VignetteEngine{` in the text. `has_vignettes` and `num_vignettes` count them.
+A vignette source sits directly under `vignettes/`: `.Rnw`, `.Snw`, `.Rtex` and `.Stex`, which
+Sweave reads, count on their own, other engines only with `\VignetteEngine{` in the text.
+`has_vignettes` and `num_vignettes` count them. Up to 0.5.3 a `.Rtex` needed that line too, and a
+`.Stex` did not count.
 A vignette is static when building it runs no R code (a `.Rmd.orig` beside it, no R chunk,
 every chunk `eval=FALSE`, a global `opts_chunk$set(eval = FALSE)` no chunk overrides, Quarto
 `execute: eval: false`, `\SweaveOpts{eval=FALSE}`), and gated when its `eval=` names
