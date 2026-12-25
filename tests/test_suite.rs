@@ -95,6 +95,14 @@ fn runit_counts_test_functions() {
 }
 
 #[test]
+fn a_script_that_writes_a_test_is_a_script() {
+    // R runs tests/*.Rin before tests/*.R.
+    let s = summary(&tree(&[("DESCRIPTION", DESC), ("tests/predict.Rin", "cat(\"1\", file = \"predict.R\")\n")]), "release");
+    assert_eq!(s["test_framework_primary"], "scripts");
+    assert_eq!(s["n_test_units"], 1);
+}
+
+#[test]
 fn plain_scripts_count_files_and_rout_save_is_counted() {
     let t = tree(&[
         ("DESCRIPTION", DESC),

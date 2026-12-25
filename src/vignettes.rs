@@ -5,16 +5,18 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 /// Sweave sources need no engine declaration.
-const SWEAVE_EXTS: [&str; 4] = ["Rnw", "rnw", "Snw", "snw"];
+const SWEAVE_EXTS: [&str; 8] = ["Rnw", "rnw", "Snw", "snw", "Rtex", "rtex", "Stex", "stex"];
 /// These count only when the text declares \VignetteEngine{.
-const ENGINE_EXTS: [&str; 9] = ["Rmd", "rmd", "Rtex", "Rhtml", "Rrst", "qmd", "md", "asis", "rsp"];
+const ENGINE_EXTS: [&str; 8] = ["Rmd", "rmd", "Rhtml", "Rrst", "qmd", "md", "asis", "rsp"];
 /// Names in an eval= expression that make evaluation depend on the environment.
 const GATE_NAMES: [&str; 6] = ["NOT_CRAN", "Sys.getenv", "identical", "nzchar", "requireNamespace", "interactive"];
 
 static MD_HEADER: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"(?m)^[ \t]*```+[ \t]*\{[ \t]*[rR](?:[ \t,][^}\n]*)?\}").unwrap());
 static RNW_HEADER: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?m)^[ \t]*<<([^>\n]*)>>=").unwrap());
-static RTEX_HEADER: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?m)^[ \t]*%+[ \t]*begin\.rcode(.*)$").unwrap());
+/// knitr's header, or that of Sweave's own LaTeX syntax.
+static RTEX_HEADER: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"(?m)^[ \t]*(?:%+[ \t]*begin\.rcode|\\begin\{Scode\})(.*)$").unwrap());
 static RHTML_HEADER: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"<!--[ \t]*begin\.rcode(.*)").unwrap());
 static RRST_HEADER: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?m)^\.\.[ \t]*\{r(.*)\}").unwrap());
 static RSP_CODE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"<%(?:=|\s)").unwrap());
@@ -116,7 +118,7 @@ fn chunk_headers(path: &str, text: &str) -> Option<Vec<String>> {
     Some(match ext(path) {
         "Rnw" | "rnw" | "Snw" | "snw" => caps(&RNW_HEADER),
         "Rmd" | "rmd" | "qmd" | "md" => MD_HEADER.find_iter(text).map(|m| m.as_str().to_string()).collect(),
-        "Rtex" => caps(&RTEX_HEADER),
+        "Rtex" | "rtex" | "Stex" | "stex" => caps(&RTEX_HEADER),
         "Rhtml" => caps(&RHTML_HEADER),
         "Rrst" => caps(&RRST_HEADER),
         _ => return None,

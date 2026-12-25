@@ -444,7 +444,8 @@ they hold files but none names a framework. `test_frameworks_used` lists every f
 hit, `test_frameworks_declared` the ones named in Suggests. `n_test_units` counts the primary
 framework's unit, named in `test_unit`: `test_block` (testthat `test_that()` and `it()`),
 `expectation` (tinytest `expect_*()`, testit `assert()`), `test_function` (RUnit `test*`
-functions), `script_file` (`tests/*.R`). `n_rout_save` counts `tests/*.Rout.save`.
+functions), `script_file` (`tests/*.R`, and `tests/*.Rin`, which R runs to write one).
+`n_rout_save` counts `tests/*.Rout.save`.
 
 For testthat, `n_test_blocks` counts blocks and `n_test_blocks_cran_skipped` those CRAN skips:
 a block calling `skip_on_cran()`, `skip_if_offline()` or a top-level function in a helper,
@@ -523,8 +524,10 @@ at the root of the release; it has no parent column, and NULL means the release 
 them. `release_notes_source` says which reader found a section for the analysed version, whose
 text is the `release_notes` record.
 
-A vignette source sits directly under `vignettes/`: `.Rnw` and `.Snw` count on their own, other
-engines only with `\VignetteEngine{` in the text. `has_vignettes` and `num_vignettes` count them.
+A vignette source sits directly under `vignettes/`: `.Rnw`, `.Snw`, `.Rtex` and `.Stex`, which
+Sweave reads, count on their own, other engines only with `\VignetteEngine{` in the text.
+`has_vignettes` and `num_vignettes` count them. Up to 0.5.3 a `.Rtex` needed that line too, and a
+`.Stex` did not count.
 A vignette is static when building it runs no R code (a `.Rmd.orig` beside it, no R chunk,
 every chunk `eval=FALSE`, a global `opts_chunk$set(eval = FALSE)` no chunk overrides, Quarto
 `execute: eval: false`, `\SweaveOpts{eval=FALSE}`), and gated when its `eval=` names

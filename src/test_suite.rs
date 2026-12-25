@@ -16,7 +16,8 @@ fn re(p: &str) -> regex::Regex {
 static TEST_R_FILE: LazyLock<regex::Regex> = LazyLock::new(|| re(r"^(?:tests|inst/tinytest|inst/unitTests)/.*\.[Rr]$"));
 static HELPER: LazyLock<regex::Regex> = LazyLock::new(|| re(r"^tests/testthat/(?:helper|setup)[^/]*$"));
 static TESTTHAT_TEST: LazyLock<regex::Regex> = LazyLock::new(|| re(r"^tests/testthat/test[^/]*\.[Rr]$"));
-static SCRIPT: LazyLock<regex::Regex> = LazyLock::new(|| re(r"^tests/[^/]+\.[Rr]$"));
+/// What R CMD check runs. A .Rin file writes an .R file, which is run after it.
+static SCRIPT: LazyLock<regex::Regex> = LazyLock::new(|| re(r"^tests/[^/]+\.(?:[Rr]|Rin)$"));
 static ROUT_SAVE: LazyLock<regex::Regex> = LazyLock::new(|| re(r"^tests/[^/]+\.Rout\.save$"));
 static HELPER_R_FILE: LazyLock<regex::Regex> =
     LazyLock::new(|| re(r"^tests/testthat/(?:helper|setup)[^/]*\.[Rr]$"));
