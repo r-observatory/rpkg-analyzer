@@ -5371,7 +5371,7 @@ fn rd_dataset_docs(root: &Path, excluded: &BTreeSet<String>) -> std::collections
             continue;
         }
         // A commented-out template \source is no source at all.
-        let text = crate::strip_rd_comments(&crate::text_or_lossy(&p.to_string_lossy(), raw));
+        let text = crate::strip_rd_comments(&crate::text_or_lossy(root, &p.to_string_lossy(), raw));
         let title = rd_field(&text, "title").map(|t| rd_plain(&t)).filter(|t| !t.is_empty());
         let source = rd_field(&text, "source").map(|s| {
             let full = rd_inline_text(&s);

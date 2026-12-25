@@ -82,27 +82,31 @@ fn only_the_files_r_reads_are_r_code() {
     assert_eq!(s["loc_r"], 5);
 }
 
-#[test]
-fn what_could_not_be_read_is_not_reported_clean() {
-    const CLEAN_IF_0: [&str; 7] = [
+/// The figures that are 0 or false where the R code holds none of what they count, and a density.
+#[cfg(unix)]
+fn clean_or_null(t: &Tree) -> (Vec<Value>, Value) {
+    let s = summary(t, "release");
+    let counts = [
         "unsafe_pattern_score", "n_library_calls_in_r", "n_internal_calls", "n_global_assign", "n_native_calls",
         "triple_colon_count", "triple_colon_pkgs",
     ];
-    let latin1 = b"f <- function() cat(\"\xe9t\xe9\")\n";
-    let figures = |files: &[(&str, &[u8])]| {
-        let mut tree_files = vec![("DESCRIPTION", DESC.as_bytes())];
-        tree_files.extend(files);
-        let s = summary(&tree_bytes(&tree_files), "release");
-        let surface = &s["install_time_side_effect_surface"];
-        let mut values: Vec<Value> = CLEAN_IF_0.iter().map(|k| s[*k].clone()).collect();
-        values.extend([surface["onLoad_file_write"].clone(), surface["onLoad_network"].clone()]);
-        (values, s["deprecated_idiom_density"].clone())
-    };
-    let mut clean = vec![json!(0); CLEAN_IF_0.len()];
+    let surface = &s["install_time_side_effect_surface"];
+    let mut values: Vec<Value> = counts.iter().map(|k| s[*k].clone()).collect();
+    values.extend([surface["onLoad_file_write"].clone(), surface["onLoad_network"].clone()]);
+    (values, s["deprecated_idiom_density"].clone())
+}
+
+#[test]
+#[cfg(unix)]
+fn what_could_not_be_read_is_not_reported_clean() {
+    let mut clean = vec![json!(0); 7];
     clean.extend([json!(false), json!(false)]);
-    // Not UTF-8, and nothing says how to decode it.
-    assert_eq!(figures(&[("R/a.R", latin1)]), (vec![Value::Null; 9], Value::Null));
-    assert_eq!(figures(&[("R/a.R", latin1), ("R/b.R", b"x <- 1\n")]), (clean.clone(), json!(0.0)));
+    // A link to a file that is not there, as a repository can hold.
+    let t = tree(&[("DESCRIPTION", DESC), ("R/sysdata.rda", "")]);
+    std::os::unix::fs::symlink("../../shared/a.R", t.root.join("R/a.R")).expect("a link");
+    assert_eq!(clean_or_null(&t), (vec![Value::Null; 9], Value::Null));
+    std::fs::write(t.root.join("R/b.R"), "x <- 1\n").expect("a file beside it");
+    assert_eq!(clean_or_null(&t), (clean.clone(), json!(0.0)));
     // No R code holds nothing unsafe, but has no lines to count it by.
-    assert_eq!(figures(&[("data/a.csv", b"a\n1\n")]), (clean, Value::Null));
+    assert_eq!(clean_or_null(&tree(&[("DESCRIPTION", DESC), ("data/a.csv", "a\n1\n")])), (clean, Value::Null));
 }

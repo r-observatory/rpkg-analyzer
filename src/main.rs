@@ -146,44 +146,48 @@ fn loc(content: &str) -> usize {
     lines.len()
 }
 
-/// Set in a package whose code, help and DESCRIPTION are decoded when they are not UTF-8, to the
-/// Encoding in DESCRIPTION. In any other package such a file is skipped. See `open_namespace`.
-static DECODED: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-
-/// A file's text. None when it is not UTF-8, unless this package's files are decoded.
+/// A file's text. None when it is not UTF-8 and may not be text at all.
 fn read(root: &Path, rel: &str) -> Option<String> {
     let bytes = std::fs::read(root.join(rel)).ok()?;
-    String::from_utf8(bytes).or_else(|e| in_this_package(rel, e.as_bytes()).ok_or(e)).ok()
+    String::from_utf8(bytes).or_else(|e| decoded(root, rel, e.as_bytes()).ok_or(e)).ok()
 }
 
 /// A file's text with any invalid UTF-8 replaced, so a Latin-1 byte cannot hide it.
 fn read_lossy(root: &Path, rel: &str) -> Option<String> {
-    std::fs::read(root.join(rel)).ok().map(|bytes| text_or_lossy(rel, bytes))
+    std::fs::read(root.join(rel)).ok().map(|bytes| text_or_lossy(root, rel, bytes))
 }
 
 /// The bytes of the file `rel` as `read_lossy` gives them.
-fn text_or_lossy(rel: &str, bytes: Vec<u8>) -> String {
+fn text_or_lossy(root: &Path, rel: &str, bytes: Vec<u8>) -> String {
     String::from_utf8(bytes).unwrap_or_else(|e| {
-        in_this_package(rel, e.as_bytes()).unwrap_or_else(|| String::from_utf8_lossy(e.as_bytes()).into_owned())
+        decoded(root, rel, e.as_bytes()).unwrap_or_else(|| String::from_utf8_lossy(e.as_bytes()).into_owned())
     })
 }
 
-/// The text of a file that is not UTF-8, in a package whose files are decoded. None for a file
-/// that is not DESCRIPTION, NAMESPACE, R code, help or compiled code: it may not be text.
-fn in_this_package(rel: &str, bytes: &[u8]) -> Option<String> {
-    let declared = DECODED.get()?.as_deref();
-    match file_ext(rel).to_ascii_lowercase().as_str() {
-        "rd" => Some(decoded(bytes, rd_encoding(bytes).as_deref().or(declared))),
+/// The text of a file that is not UTF-8. None for a file that is not DESCRIPTION, NAMESPACE, R code,
+/// help or compiled code: it may not be text.
+///
+/// It is read by the Encoding in DESCRIPTION, an Rd file first by its own \encoding{}, as R does
+/// (.install_package_code_files(), .read_description() and parse_Rd() in tools, parseNamespaceFile()
+/// in base, R 4.6.2). R leaves the bytes as they are when no encoding is given. Here, and where the
+/// encoding is not Latin-1, what is not UTF-8 is replaced, which loses no name written in ASCII.
+fn decoded(root: &Path, rel: &str, bytes: &[u8]) -> Option<String> {
+    let own = match file_ext(rel).to_ascii_lowercase().as_str() {
+        "rd" => rd_encoding(bytes),
         "r" | "s" | "q" | "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hxx" | "f" | "f90" | "f95" | "f03" | "f08"
-        | "rs" => Some(decoded(bytes, declared)),
-        _ => matches!(rel, "DESCRIPTION" | "NAMESPACE").then(|| decoded(bytes, declared)),
-    }
+        | "rs" => None,
+        _ if matches!(rel, "DESCRIPTION" | "NAMESPACE") => None,
+        _ => return None,
+    };
+    let encoding = own.or_else(|| declared_encoding(root));
+    let text = citation::decode(bytes, encoding.as_deref());
+    Some(text.unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned()))
 }
 
-/// Bytes that are not UTF-8 as text: Latin-1 when `encoding` says so, else with what is not UTF-8
-/// replaced, which loses no name written in ASCII.
-fn decoded(bytes: &[u8], encoding: Option<&str>) -> String {
-    citation::decode(bytes, encoding).unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned())
+/// The Encoding in DESCRIPTION, which can be read before the file is decoded.
+fn declared_encoding(root: &Path) -> Option<String> {
+    let bytes = std::fs::read(root.join("DESCRIPTION")).ok()?;
+    parse_dcf(&String::from_utf8_lossy(&bytes)).remove("Encoding")
 }
 
 /// The encoding an Rd file names, on the first line that begins with \encoding{}, as parse_Rd() takes
@@ -191,28 +195,6 @@ fn decoded(bytes: &[u8], encoding: Option<&str>) -> String {
 fn rd_encoding(bytes: &[u8]) -> Option<String> {
     let text = String::from_utf8_lossy(bytes);
     regex!(r"(?mR)^\s*\\encoding\{([^}\r\n]*)\}").captures(&text).map(|c| c[1].to_string())
-}
-
-/// Reads NAMESPACE, and decides how the package's other files are read. Call it before any of them.
-///
-/// NAMESPACE is decoded by the Encoding in DESCRIPTION, as parseNamespaceFile() does
-/// (src/library/base/R/namespace.R in R 4.6.2). R takes a comment it can't convert, so nothing here
-/// makes the file unreadable.
-fn open_namespace(root: &Path, files: &[String], parser: &mut Parser) -> Namespace {
-    let bytes = exists(files, "NAMESPACE").then(|| std::fs::read(root.join("NAMESPACE")).ok()).flatten();
-    let Some(bytes) = bytes else { return Namespace::default() };
-    let declared = read_lossy(root, "DESCRIPTION").and_then(|t| parse_dcf(&t).remove("Encoding"));
-    let is_utf8 = std::str::from_utf8(&bytes).is_ok();
-    let ns = parse_namespace(&decoded(&bytes, declared.as_deref().filter(|_| !is_utf8)), parser);
-    // Why not every package: these two kinds are the ones whose exports 0.5.3 is the first to know,
-    // so a help page or an R file left out would now give a false figure where 0.5.2 gave none. They
-    // are also the ones that are read again for 0.5.3. Any other package must give what 0.5.2 gave,
-    // or its stored figures would no longer be this version's. The general repair is to drop this
-    // condition, in a version for which every package is read again.
-    if !is_utf8 || !ns.patterns.is_empty() {
-        let _ = DECODED.set(declared);
-    }
-    ns
 }
 
 /// Median of a slice (average of the two middle values for an even count).
@@ -253,8 +235,8 @@ fn r_files(files: &[String]) -> Vec<&str> {
     files.iter().map(String::as_str).filter(|f| is_r_file(f)).collect()
 }
 
-/// False when the package has R code and none of it could be read. What is looked for in the code is
-/// then not known to be absent.
+/// False when the package has R code and none of its files could be opened, such as a link to a file
+/// that is not there. What is looked for in the code is then not known to be absent.
 fn r_code_is_known(root: &Path, files: &[String]) -> bool {
     let r_files = r_files(files);
     r_files.is_empty() || r_files.iter().any(|f| read(root, f).is_some())
@@ -3355,7 +3337,6 @@ fn print_parse_tree(f: &str, histogram: bool) {
 fn explain(dir: &str, kind: cli::InputKind) {
     let root = PathBuf::from(dir);
     let tree_files = list_files(&root);
-    open_namespace(&root, &tree_files, &mut r_parser());
     let desc = read(&root, "DESCRIPTION").map(|t| parse_dcf(&t)).unwrap_or_default();
     let package = desc.get("Package").map(|s| s.trim().to_string()).unwrap_or_default();
     let release = release_files::ReleaseList::for_input(&root, &tree_files, &package, kind);
@@ -3412,7 +3393,6 @@ fn run() {
         }
         // The dataset records only, read from the tree as given.
         cli::Mode::Datasets(f) => {
-            open_namespace(Path::new(&f), &list_files(Path::new(&f)), &mut r_parser());
             for rec in rds::scan_package(Path::new(&f), &BTreeSet::new()) {
                 println!("{rec}");
             }
@@ -3429,7 +3409,6 @@ fn run() {
     let mut parser = r_parser();
     let root = PathBuf::from(&dir);
     let tree_files = list_files(&root);
-    let ns = open_namespace(&root, &tree_files, &mut parser);
     let desc = read(&root, "DESCRIPTION").map(|t| parse_dcf(&t)).unwrap_or_default();
     let release = release_files::ReleaseList::for_input(
         &root,
@@ -3667,7 +3646,8 @@ fn run() {
 
     // --- NAMESPACE ---
     let has_ns = exists(&files, "NAMESPACE");
-    let ns = if has_ns { ns } else { Namespace::default() };
+    let ns = has_ns.then(|| read(&root, "NAMESPACE")).flatten();
+    let ns = ns.map(|text| parse_namespace(&text, &mut parser)).unwrap_or_default();
     let t_r = std::time::Instant::now();
     let rule = exports::ExportRule::new(&ns.exports, &ns.patterns);
 
@@ -4590,7 +4570,7 @@ mod tests {
         let scan = scan_src(&root, &files, &mut cache::Cache::new(None, false));
         assert!(scan.names.contains("vendored_c") && scan.names.contains("vendored_rs"), "names take vendored files");
         assert!(scan.fns.n_files >= 10, "the pool parses: {:?}", scan.fns);
-        assert!(!scan.names.contains("latin"), "a non-UTF-8 file is skipped");
+        assert!(scan.names.contains("latin"), "a file that is not UTF-8 is read");
         assert_scan_matches_the_old_passes(&root);
         let _ = std::fs::remove_dir_all(&root);
 

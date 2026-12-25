@@ -284,17 +284,15 @@ A name in `export()` is the name R reads: `export(foo)`, `export("foo")`, `expor
 single quotes or backticks kept them, so it matched no function. An argument that is not one name,
 such as `new = old`, stays as it is written.
 
-A NAMESPACE that is not UTF-8 is read as Latin-1 when DESCRIPTION's `Encoding` says so, as R does.
-With any other `Encoding`, or none, the bytes that are not UTF-8 are replaced, which loses no name
-written in ASCII. Up to 0.5.2 such a package exported nothing.
-
-In a package whose NAMESPACE is not UTF-8, or has an `exportPattern()`, the DESCRIPTION, R, Rd and
-compiled files that are not UTF-8 are decoded the same way. An Rd file's own `\encoding{}` comes
-before DESCRIPTION's `Encoding`, as in R. In every other package such a file is still skipped: its
-lines and functions are not counted, `roxygen_doc_coverage` finds no name in its help page, and
-DESCRIPTION's fields are missing. The two kinds of package are those whose exports 0.5.2 did not know, and 0.5.3 changes
-only them and packages with quoted names in `export()`, so rows of any other package need no new
-run.
+DESCRIPTION, NAMESPACE, R, Rd and compiled files that are not UTF-8 are read as Latin-1 when
+DESCRIPTION's `Encoding` says so, as R does. An Rd file's own `\encoding{}` comes before it, as in R.
+With any other encoding, or none, the bytes that are not UTF-8 are replaced, which loses no line and
+no name written in ASCII; R keeps such bytes when no encoding is given, and converts from any encoding
+its `iconv()` knows. Up to 0.5.3 this held only in a package whose NAMESPACE was not UTF-8 or had an
+`exportPattern()`. In every other package such a file was skipped: its lines, functions and help page
+did not count, and a DESCRIPTION that was not UTF-8 left the package without a name, a license and
+its other fields. Any other file that is not UTF-8, such as a vignette, a README or a Makevars, may
+be no text at all and is still skipped in the line counts.
 
 What each figure counts:
 
@@ -421,11 +419,12 @@ each compiled language internally) is covered without external tooling.
 `n_global_assign` (`<<-`).
 
 These four, `triple_colon_count`, `triple_colon_pkgs`, `unsafe_pattern_score` and the two `onLoad_`
-entries of `install_time_side_effect_surface` are null when the package has R code and none of it
-could be read. In a package with no R code they are 0 or false, because the release holds none of
-what they count. The figures per 1,000 lines of R code (`global_state_write_density`,
-`deprecated_idiom_density`, `debug_artifact_density`) are null in both cases: there is no line to
-count by. Up to 0.5.3 the counts and the score were 0 where nothing had been read.
+entries of `install_time_side_effect_surface` are null when the package has R code and none of its
+files could be opened, such as a link to a file that is not there. In a package with no R code they
+are 0 or false, because the release holds none of what they count. The figures per 1,000 lines of R
+code (`global_state_write_density`, `deprecated_idiom_density`, `debug_artifact_density`) are null in
+both cases: there is no line to count by. Up to 0.5.3 the counts and the score were 0 where nothing
+had been read.
 
 ### SystemRequirements
 
