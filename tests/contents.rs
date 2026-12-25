@@ -24,7 +24,13 @@ fn check(column: &str, files: &[&str], want: i64) {
 
 #[test]
 fn a_folder_shiny_can_run() {
-    let count = |files: &[&str], want| check("n_shiny_apps", files, want);
+    let all = |files: &[&str]| tree(&[&[("DESCRIPTION", DESC)], files.iter().map(|f| (*f, "library(shiny)\n")).collect::<Vec<_>>().as_slice()].concat());
+    let count = |files: &[&str], want: i64| {
+        let t = all(files);
+        for kind in ["release", "git"] {
+            assert_eq!(summary(&t, kind)["n_shiny_apps"], want, "{files:?} on {kind}");
+        }
+    };
     count(&["inst/app/app.R"], 1);
     count(&["inst/app/ui.R", "inst/app/server.R", "inst/app/global.R", "inst/app/www/a.css"], 1);
     // shiny finds these names in any case, and takes a page in HTML for ui.R.
@@ -36,6 +42,34 @@ fn a_folder_shiny_can_run() {
     count(&["app.R", "R/app.R", "tests/app/app.R", "vignettes/app/app.R"], 0);
     // As in nanonext: _server.yml names the package that runs the folder.
     count(&["inst/a/server.R", "inst/a/www/index.html", "inst/a/_server.yml"], 0);
+    // shiny sources what is in the folder R/ of an app. An R/ of something else is a folder like others.
+    count(&["inst/a/app.R", "inst/a/R/app.R"], 1);
+    count(&["inst/a/ui.R", "inst/a/server.R", "inst/a/R/app.R", "inst/a/R/b/app.R"], 2);
+    count(&["inst/a/R/app.R", "inst/R/app.R"], 2);
+}
+
+#[test]
+fn an_app_in_one_file_says_shiny() {
+    let count = |files: &[(&str, &[u8])]| {
+        let t = tree_bytes(&[&[("DESCRIPTION", DESC.as_bytes())], files].concat());
+        summary(&t, "release")["n_shiny_apps"].clone()
+    };
+    let service = b"library(RestRserve)\napp = Application$new()\n".as_slice();
+    assert_eq!(count(&[("inst/a/app.R", service), ("inst/b/app.R", b"plumber::pr_run(pr)\n")]), 0);
+    // In any case, and whatever it says of it.
+    assert_eq!(count(&[("inst/a/app.R", b"shiny::shinyApp(ui, server)\n"), ("inst/b/app.R", b"# My Shiny app\nrun()\n"), ("inst/c/app.R", service)]), 2);
+    // One that says so in Latin-1 is text too.
+    assert_eq!(count(&[("inst/a/app.R", b"library(shiny) # caf\xe9\n")]), 1);
+    // Two files are shiny's by their names.
+    assert_eq!(count(&[("inst/a/ui.R", service), ("inst/a/server.R", service), ("inst/a/app.R", service)]), 1);
+    // What is in R/ of a folder that is no app may be one.
+    assert_eq!(count(&[("inst/a/app.R", service), ("inst/a/R/app.R", b"library(shiny)\n")]), 1);
+    // One that cannot be read may be an app, unless its folder is one or none without it.
+    let no_text = b"library(shiny)\n\xff\x00".as_slice();
+    assert_eq!(count(&[("inst/a/app.R", no_text), ("inst/b/app.R", b"library(shiny)\n")]), Value::Null);
+    assert_eq!(count(&[("inst/a/app.R", no_text), ("inst/a/ui.R", b""), ("inst/a/server.R", b"")]), 1);
+    assert_eq!(count(&[("inst/a/app.R", no_text), ("inst/a/_server.yml", b"")]), 0);
+    assert_eq!(count(&[("inst/a/app.R", b"library(shiny)\n"), ("inst/a/R/app.R", no_text)]), 1);
 }
 
 #[test]
@@ -107,8 +141,8 @@ fn a_script_r_installs_from_exec() {
 fn a_branch_counts_what_its_release_has() {
     let t = tree(&[
         ("DESCRIPTION", DESC),
-        ("inst/app/app.R", "x\n"),
-        ("inst/dev/app.R", "x\n"),
+        ("inst/app/app.R", "library(shiny)\n"),
+        ("inst/dev/app.R", "library(shiny)\n"),
         ("exec/run", "x\n"),
         ("inst/rstudio/addins.dcf", "Name: A\nBinding: a\n"),
         (".Rbuildignore", "^inst/dev$\n^exec$\n^inst/rstudio$\n"),
