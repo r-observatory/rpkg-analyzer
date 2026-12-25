@@ -125,9 +125,11 @@ fn raw_string_end(text: &str, at: usize) -> Option<usize> {
     Some(text[at..].find(&end).map_or(text.len(), |n| at + n + end.len()))
 }
 
-/// Text with Rd `%` comments removed. An escaped `\%` stays, and so does a `%` in the first
-/// argument of \eqn, \deqn and \figure and in an R comment, where it begins none.
+/// Text with Rd `%` comments removed and every line end made \n, since a comment ends with its line.
+/// An escaped `\%` stays, and so does a `%` in the first argument of \eqn, \deqn and \figure and in
+/// an R comment, where it begins none.
 pub fn strip_rd_comments(text: &str) -> String {
+    let text = &crate::news::normalize_newlines(text);
     let mut out = String::with_capacity(text.len());
     let mut scan = Scan { text, at: 0, open: Vec::new() };
     let mut kept = 0;
@@ -187,6 +189,7 @@ mod tests {
         for (rd, stays) in [
             ("a % b\nc\n", "a \nc\n"),
             ("% a\n% b", "\n"),
+            ("a % b\rc % d\r\ne", "a \nc \ne"),
             (r"50\% of a % b", r"50\% of a "),
             (r"a \\% b", r"a \\"),
             (r"\eqn{5%} a % b", r"\eqn{5%} a "),

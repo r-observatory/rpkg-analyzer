@@ -990,7 +990,7 @@ fn metrics_docs(
             n_examples += 1;
             n_wrapped += usize::from(examples_are_wrapped(&text));
         }
-        let text = strip_rd_comments(&news::normalize_newlines(&text));
+        let text = strip_rd_comments(&text);
         n_references += usize::from(rd_has_block(&text, "references"));
         let mut names = rd_pages::names_in(&text, "name");
         names.extend(rd_pages::names_in(&text, "alias"));

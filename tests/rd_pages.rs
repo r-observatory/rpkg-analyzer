@@ -167,3 +167,15 @@ fn a_percent_sign_that_begins_no_comment_hides_nothing_of_a_topic() {
     assert_eq!(s["rd_example_pages_empty"], 1);
     assert_eq!(s["rd_example_pages_run"], 0);
 }
+
+#[test]
+fn a_topic_is_the_same_however_its_lines_end() {
+    let page = "% a comment\n\\name{f}\n\\alias{f}\n\\keyword{internal}\n\\examples{\n% another\n\\donttest{f(1)}\n}\n";
+    for (what, end) in [("LF", "\n"), ("CR LF", "\r\n"), ("CR", "\r")] {
+        let t = tree(&[("DESCRIPTION", DESC), ("NAMESPACE", "export(f)\n"), ("man/f.Rd", &page.replace('\n', end))]);
+        let s = summary(&t, "release");
+        assert_eq!(s["n_help_topics_internal"], 1, "{what}");
+        assert_eq!(s["examples_coverage_fn"], 1.0, "{what}");
+        assert_eq!(s["rd_example_pages_donttest_only"], 1, "{what}");
+    }
+}

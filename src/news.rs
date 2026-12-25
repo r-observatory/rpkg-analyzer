@@ -115,7 +115,7 @@ pub fn rd_section(text: &str, version: &str) -> Option<String> {
         regex::escape(version)
     ))
     .ok()?;
-    let text = crate::strip_rd_comments(&normalize_newlines(text));
+    let text = crate::strip_rd_comments(text);
     for m in RD_SECTION.find_iter(&text) {
         let Some((title, title_end)) = crate::rd_brace_content(&text, m.end()) else { continue };
         if !title_re.is_match(&title).unwrap_or(false) {
