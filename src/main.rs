@@ -2380,29 +2380,8 @@ fn collect_src_function_names(root: &Path, files: &[String]) -> std::collections
 
 /// The R-visible routine name / symbol from the first argument of a native call.
 fn first_arg_symbol(args: tree_sitter::Node, bytes: &[u8]) -> Option<String> {
-    let mut c = args.walk();
-    for ch in args.children(&mut c) {
-        if ch.kind() != "argument" {
-            continue;
-        }
-        let val = ch.child_by_field_name("value")?;
-        return match val.kind() {
-            "string" => {
-                let mut cc = val.walk();
-                val.children(&mut cc)
-                    .find(|x| x.kind() == "string_content")
-                    .and_then(|x| x.utf8_text(bytes).ok())
-                    .map(String::from)
-            }
-            "identifier" => val.utf8_text(bytes).ok().map(String::from),
-            "namespace_operator" => val
-                .child_by_field_name("rhs")
-                .and_then(|x| x.utf8_text(bytes).ok())
-                .map(String::from),
-            _ => None,
-        };
-    }
-    None
+    let first = args.child_by_field_name("argument")?.child_by_field_name("value")?;
+    name_of(first, bytes).filter(|name| !name.is_empty())
 }
 
 struct NativeGraph {

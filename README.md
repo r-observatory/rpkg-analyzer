@@ -417,7 +417,8 @@ using the string routine name, a `C_`-stripped symbol, and the C registration
 table (`R_CallMethodDef` and friends). `n_native_call_sites` (total),
 `n_native_edges` (resolved), `n_native_targets` (distinct compiled functions
 reached), `native_resolution_rate`. On data.table all 178 sites resolve to 108 C
-functions.
+functions. Up to 0.5.3 a routine in backticks, `` .Call(`_pkg_f`, x) `` as Rcpp and
+cpp11 write it, was found nowhere, so such packages had a rate near 0.
 
 The compiled side has its own internal call graphs, built the same way from
 tree-sitter (no ctags/gtags). `cnet_*` (combined C/C++), `rnet_*` (Rust), and

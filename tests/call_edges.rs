@@ -1,7 +1,7 @@
 // Which calls make an edge of the R call graph: those of the package's own functions.
 mod common;
 use common::*;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 /// The summary, and the edges of the R graph as (from, to).
 fn graph(r: &str) -> (Value, Vec<(String, String)>) {
@@ -117,4 +117,18 @@ fn an_assignment_to_a_call_calls_the_replacement_function() {
     ] {
         assert_eq!(called(&functions, code), names, "{code}");
     }
+}
+
+#[test]
+fn a_routine_in_backticks_is_found() {
+    // As Rcpp and cpp11 write them.
+    let t = tree(&[
+        ("DESCRIPTION", DESC),
+        ("R/RcppExports.R", "a <- function(x) .Call(`_fixpkg_a`, x)\nb <- function(x) .Call(fixpkg:::`_fixpkg_b`, x)\nc <- function(x) .Call('_fixpkg_c', x)\n"),
+        ("src/a.c", "SEXP _fixpkg_a(SEXP x) { return x; }\nSEXP _fixpkg_b(SEXP x) { return x; }\nSEXP _fixpkg_c(SEXP x) { return x; }\n"),
+    ]);
+    let records = records(&t, "release");
+    let native = records.iter().filter(|r| r["graph"] == "native").map(|r| format!("{} {}", r["from"], r["to"]));
+    assert_eq!(native.collect::<Vec<_>>(), [r#""a" "_fixpkg_a""#, r#""b" "_fixpkg_b""#, r#""c" "_fixpkg_c""#]);
+    assert_eq!((&records[0]["n_native_call_sites"], &records[0]["native_resolution_rate"]), (&json!(3), &json!(1.0)));
 }
