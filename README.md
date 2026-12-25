@@ -460,6 +460,29 @@ the package, a class or methods, and `examples_coverage_fn_basis` says which (`e
 
 The older help-page columns read the same page set from 0.5.0, so each now counts lowercase `.rd` pages and leaves out `man/macros`: `examples_coverage`, `help_pages_with_examples`, `dontrun_example_ratio`, `references_coverage`, `value_doc_rate`, `undocumented_params_rate`, `roxygen_doc_coverage`, `doclines_per_fn_mean` and `doclines_per_fn_median`. Apart from the page set, `examples_coverage` and `dontrun_example_ratio` keep their earlier rules. `examples_coverage_fn` and the `rd_example_pages_*` counts supersede them; both are kept for rows written before 0.5.0 and will be removed in a later release.
 
+`undocumented_params_rate` is the share of the arguments shown in `\usage` that `\arguments` does not
+describe, averaged over the pages that document an export and show an argument. Both sections are
+read as `tools::checkDocFiles()` reads them in R 4.6.2:
+
+- `\item{lower, upper}{...}` describes two arguments. An `\item` of a list inside a description
+  describes none.
+- Methods, operators and replacement functions show their arguments as other functions do.
+- Comments, the calls inside a default value, `data(name)` and the parts for Windows alone show none.
+- `...` does not count. R's check asks for it, and it passes over pages with `\keyword{internal}`,
+  which count here.
+- A line R cannot parse shows none. A page whose `\usage` or `\arguments` never closes gives no
+  figure, and neither does a `\usage` that such lines make too long to read.
+- Some rare forms are not read as R reads them: `f(x) -> y`; `if`, `for`, `while`, `function`,
+  parentheses and braces outside a call; an empty place, as in `x[i, ]`; `pkg::f(x)`, at which R's
+  check stops; a pipe, as in `x |> f(y)`; a line that begins with `;`, and `f(x);;g(y)`; an `#ifdef`
+  inside another; a comment among the names of an `\item`, as in `\item{x, % ...`; an `\item` from a
+  `\newcommand`; and a `\usage{` or `\arguments{` quoted in the text before the real one.
+
+Up to 0.5.3 `\item{lower, upper}` was one argument, methods and operators were passed over, and calls
+in R comments and default values counted, so the figure was too high for many packages. The page of
+an operator, whose alias is written `\alias{\%>\%}`, was missing from it, from `value_doc_rate` and
+from `roxygen_doc_coverage`. An `\alias`, `\value` or `\references` in a comment counted as one.
+
 ### Citation file and references
 
 `has_citation` is `inst/CITATION` in the release. The file is decoded as UTF-8, or Latin-1 when

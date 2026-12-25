@@ -50,7 +50,7 @@ fn trim_blank_lines(lines: &[&str]) -> String {
 }
 
 /// Line ends made \n, and a leading byte order mark dropped, as R's readers drop it.
-fn normalize_newlines(text: &str) -> String {
+pub fn normalize_newlines(text: &str) -> String {
     text.strip_prefix('\u{feff}').unwrap_or(text).replace("\r\n", "\n").replace('\r', "\n")
 }
 
@@ -115,7 +115,7 @@ pub fn rd_section(text: &str, version: &str) -> Option<String> {
         regex::escape(version)
     ))
     .ok()?;
-    let text = crate::strip_rd_comments(&normalize_newlines(text));
+    let text = crate::strip_rd_comments(text);
     for m in RD_SECTION.find_iter(&text) {
         let Some((title, title_end)) = crate::rd_brace_content(&text, m.end()) else { continue };
         if !title_re.is_match(&title).unwrap_or(false) {
@@ -337,6 +337,8 @@ mod tests {
         assert_eq!(rd_section(described, "3.0.0").as_deref(), Some("- `f()`: Now faster.\n- Label: Text."));
         let linked = "\\section{Changes in version 4.0.0}{\\itemize{\\item See \\href{https://example.org/x}{the site} and \\link[stats]{lm}.}}";
         assert_eq!(rd_section(linked, "4.0.0").as_deref(), Some("- See [the site](https://example.org/x) and lm."));
+        let percent = "\\section{Changes in version 5.0.0}{\\itemize{\\item The level is \\eqn{95%} now.\\item B.}}";
+        assert_eq!(rd_section(percent, "5.0.0").as_deref(), Some("- The level is 95% now.\n- B."));
     }
 
     #[test]

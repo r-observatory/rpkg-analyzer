@@ -104,7 +104,7 @@ pub fn export_names(arguments: Node, src: &str) -> Vec<String> {
 }
 
 /// What a string literal holds, or the name of a symbol. None for anything else.
-fn name_in(value: Node, src: &str) -> Option<String> {
+pub fn name_in(value: Node, src: &str) -> Option<String> {
     match value.kind() {
         "string" => string_value(value, src),
         "identifier" => value.utf8_text(src.as_bytes()).ok().map(|s| s.trim_matches('`').to_string()),

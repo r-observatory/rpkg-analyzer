@@ -135,3 +135,26 @@ fn a_source_written_with_brace_groups_stores_its_text_without_braces() {
         "T.R. Fleming, after M\u{fc}ller on the r-largest events, key2022."
     );
 }
+
+#[test]
+fn a_percent_sign_in_an_equation_leaves_the_source_whole() {
+    let page = "\\name{d}\n\\alias{d}\n\\title{The \\eqn{5%} sample}\n\\source{A sample of \\eqn{5%} of \\emph{the} census.}\n";
+    let t = tree(&[("DESCRIPTION", DESC), ("data/d.csv", "a;b\n1;2\n"), ("man/d.Rd", page)]);
+    let recs = records(&t, "release");
+    let d = recs.iter().find(|r| r["rec"] == "dataset" && r["name"] == "d").unwrap();
+    assert_eq!(d["title"], "The 5% sample");
+    assert_eq!(d["dataset_doc_source"], "A sample of 5% of *the* census.");
+}
+
+#[test]
+fn a_dataset_page_is_the_same_however_its_lines_end() {
+    let page = "% a comment\n\\name{d}\n\\alias{d}\n\\title{A sample}\n\\format{A frame.} % another\n\\source{The census.}\n";
+    for (what, end) in [("LF", "\n"), ("CR LF", "\r\n"), ("CR", "\r")] {
+        let t = tree(&[("DESCRIPTION", DESC), ("data/d.csv", "a;b\n1;2\n"), ("man/d.Rd", &page.replace('\n', end))]);
+        let recs = records(&t, "release");
+        let d = recs.iter().find(|r| r["rec"] == "dataset" && r["name"] == "d").unwrap();
+        assert_eq!(d["title"], "A sample", "{what}");
+        assert_eq!(d["dataset_doc_format"], 1, "{what}");
+        assert_eq!(d["dataset_doc_source"], "The census.", "{what}");
+    }
+}

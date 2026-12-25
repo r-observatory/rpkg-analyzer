@@ -16,15 +16,19 @@ mod cache;
 mod citation;
 mod cli;
 mod exports;
+mod help_arguments;
 mod memory;
 mod news;
 mod rd_pages;
+mod rd_scan;
 mod rds;
 mod release_files;
 mod repo_practices;
 mod test_suite;
 mod tre;
 mod vignettes;
+
+use rd_scan::strip_rd_comments;
 
 #[global_allocator]
 static ALLOCATOR: memory::EndsRun = memory::EndsRun;
@@ -904,32 +908,6 @@ fn rd_brace_content(text: &str, after_open: usize) -> Option<(String, usize)> {
     None
 }
 
-/// Text with Rd `%` comments removed; an escaped `\%` stays.
-fn strip_rd_comments(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for line in text.split_inclusive('\n') {
-        let b = line.as_bytes();
-        let mut cut = line.len();
-        let mut j = 0;
-        while j < b.len() {
-            if b[j] == b'\\' {
-                j += 2;
-                continue;
-            }
-            if b[j] == b'%' {
-                cut = j;
-                break;
-            }
-            j += 1;
-        }
-        out.push_str(&line[..cut]);
-        if cut < line.len() && line.ends_with('\n') {
-            out.push('\n');
-        }
-    }
-    out
-}
-
 /// First \cmd{...} block in text.
 fn rd_first_block(text: &str, cmd: &str) -> Option<(String, usize)> {
     let pat = format!(r"\\{}\s*\{{", regex::escape(cmd));
@@ -951,97 +929,6 @@ fn rd_all_blocks(text: &str, cmd: &str) -> Vec<String> {
 fn rd_has_block(text: &str, cmd: &str) -> bool {
     let pat = format!(r"\\{}\s*\{{", regex::escape(cmd));
     kept_regex(&pat).map(|re| re.is_match(text)).unwrap_or(false)
-}
-
-/// Extract parameter names from \usage block content (approximate):
-/// each call's top-level arguments, defaults removed, first seen kept.
-fn rd_usage_params(u: &str) -> Vec<String> {
-    if u.trim().is_empty() {
-        return vec![];
-    }
-    let comment_re = regex!(r"%[^\n]*");
-    let u = comment_re.replace_all(u, "");
-    let dots_re = regex!(r"\\dots|\\ldots");
-    let u = dots_re.replace_all(&u, "...");
-    let sig_re = regex!(r"[A-Za-z_.][A-Za-z0-9_.]*\s*\(");
-    let eq_re = regex!(r"\s*=.*$");
-
-    let mut params: Vec<String> = Vec::new();
-    for m in sig_re.find_iter(&u) {
-        let after = m.end();
-        if after >= u.len() {
-            continue;
-        }
-        let mut depth = 1i32;
-        let mut end_i: Option<usize> = None;
-        let mut idx = after;
-        for ch in u[after..].chars() {
-            if ch == '(' {
-                depth += 1;
-            } else if ch == ')' {
-                depth -= 1;
-                if depth == 0 {
-                    end_i = Some(idx);
-                    break;
-                }
-            }
-            idx += ch.len_utf8();
-        }
-        let Some(end_i) = end_i else { continue };
-        let sig = &u[after..end_i];
-
-        // Split by top-level commas only (respects nested parentheses).
-        let mut toks: Vec<&str> = Vec::new();
-        let mut d2 = 0i32;
-        let mut ts = 0usize;
-        let mut pos = 0usize;
-        for ch in sig.chars() {
-            match ch {
-                '(' => d2 += 1,
-                ')' => d2 -= 1,
-                ',' if d2 == 0 => {
-                    toks.push(&sig[ts..pos]);
-                    ts = pos + ch.len_utf8();
-                }
-                _ => {}
-            }
-            pos += ch.len_utf8();
-        }
-        if ts < sig.len() {
-            toks.push(&sig[ts..]);
-        }
-
-        for tok in toks {
-            let tok = tok.trim();
-            let pname = eq_re.replace(tok, "");
-            let pname = pname.trim();
-            if pname.is_empty() || pname == "..." {
-                continue;
-            }
-            let first_ok = pname
-                .chars()
-                .next()
-                .map(|c| c.is_ascii_alphabetic() || c == '_' || c == '.')
-                .unwrap_or(false);
-            if !first_ok {
-                continue;
-            }
-            params.push(pname.to_string());
-        }
-    }
-
-    let mut seen = std::collections::HashSet::new();
-    params.retain(|p| seen.insert(p.clone()));
-    params
-}
-
-/// Parameter names documented via \item{name}{} in \arguments content,
-/// each item's name as written, trimmed.
-fn rd_arg_names(args_text: &str) -> Vec<String> {
-    let re = regex!(r"\\item\s*\{([^{}]*)\}");
-    re.captures_iter(args_text)
-        .map(|c| c[1].trim().to_string())
-        .collect()
 }
 
 /// Component-wise version comparison (numeric_version semantics: shorter
@@ -1068,6 +955,14 @@ fn readme_file(files: &[String]) -> Option<&str> {
         .map(String::as_str)
 }
 
+/// Whether \dontrun or \donttest holds all of a page's examples.
+fn examples_are_wrapped(rd: &str) -> bool {
+    let Some((content, _)) = rd_first_block(rd, "examples") else { return false };
+    let body = content.trim();
+    let Some(open) = regex!(r"^\\don(trun|ttest)\s*\{").find(body) else { return false };
+    rd_brace_content(body, open.end()).is_some_and(|(_, end)| body[end + 1..].trim().is_empty())
+}
+
 fn metrics_docs(
     _desc: &BTreeMap<String, String>,
     root: &Path,
@@ -1076,134 +971,56 @@ fn metrics_docs(
     news_file: Option<&str>,
 ) -> Docs {
     let rd_files = rd_pages::rd_page_files(files);
-    let n_rd = rd_files.len();
+    let exports_filtered: Vec<&str> =
+        exports.iter().map(String::as_str).filter(|e| !e.starts_with("pattern:")).collect();
+    let exports_set: std::collections::HashSet<&str> = exports_filtered.iter().copied().collect();
 
-    let exports_filtered: Vec<&String> =
-        exports.iter().filter(|e| !e.starts_with("pattern:")).collect();
-
-    // Symbols declared per Rd file (\name + \alias).
-    let mut rd_syms: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    // Every \name and \alias of the help pages.
+    let mut documented = std::collections::HashSet::new();
+    let (mut n_examples, mut n_wrapped, mut n_references) = (0, 0, 0);
+    // The pages that document an export, those of them with a \value, and the share of the
+    // arguments each shows that it does not describe.
+    let (mut n_exported, mut n_value) = (0, 0);
+    let mut undocumented: Vec<f64> = Vec::new();
+    let mut r = r_parser();
     for f in &rd_files {
         let text = read(root, f).unwrap_or_default();
-        let mut syms: Vec<String> = rd_all_blocks(&text, "name");
-        syms.extend(rd_all_blocks(&text, "alias"));
-        let syms: Vec<String> = syms.iter().map(|s| s.trim().to_string()).collect();
-        rd_syms.insert(f, syms);
+        // dontrun_example_ratio reads a page with its comments.
+        if rd_has_block(&text, "examples") {
+            n_examples += 1;
+            n_wrapped += usize::from(examples_are_wrapped(&text));
+        }
+        let text = strip_rd_comments(&text);
+        n_references += usize::from(rd_has_block(&text, "references"));
+        let mut names = rd_pages::names_in(&text, "name");
+        names.extend(rd_pages::names_in(&text, "alias"));
+        if names.iter().any(|name| exports_set.contains(name.as_str())) {
+            n_exported += 1;
+            n_value += usize::from(rd_has_block(&text, "value"));
+            undocumented.extend(
+                help_arguments::shown_and_missing(&text, &mut r).map(|(shown, missing)| missing as f64 / shown as f64),
+            );
+        }
+        documented.extend(names);
     }
-
-    // Rd files that document at least one exported symbol.
-    let exports_set: std::collections::HashSet<&str> =
-        exports_filtered.iter().map(|s| s.as_str()).collect();
-    let ex_fn_rd: Vec<&str> = rd_files
-        .iter()
-        .filter(|f| {
-            !exports_set.is_empty()
-                && rd_syms
-                    .get(*f)
-                    .map(|v| v.iter().any(|s| exports_set.contains(s.as_str())))
-                    .unwrap_or(false)
-        })
-        .cloned()
-        .collect();
+    let share = |n: usize, of: usize| (of > 0).then(|| n as f64 / of as f64);
 
     // ---- 1. dontrun_example_ratio -------------------------------------------
-    let dontrun_example_ratio = {
-        let rd_ex: Vec<&str> = rd_files
-            .iter()
-            .filter(|f| rd_has_block(&read(root, f).unwrap_or_default(), "examples"))
-            .cloned()
-            .collect();
-        let n_ex = rd_ex.len();
-        if n_ex == 0 {
-            None
-        } else {
-            let dontrun_re = regex!(r"^\\don(trun|ttest)\s*\{");
-            let n_wrap = rd_ex
-                .iter()
-                .filter(|f| {
-                    let text = read(root, f).unwrap_or_default();
-                    let Some((content, _)) = rd_first_block(&text, "examples") else {
-                        return false;
-                    };
-                    let body = content.trim();
-                    let Some(m2) = dontrun_re.find(body) else {
-                        return false;
-                    };
-                    let Some((_, inner_end)) = rd_brace_content(body, m2.end()) else {
-                        return false;
-                    };
-                    body[(inner_end + 1)..].trim().is_empty()
-                })
-                .count();
-            Some(n_wrap as f64 / n_ex as f64)
-        }
-    };
+    let dontrun_example_ratio = share(n_wrapped, n_examples);
 
     // ---- 2. undocumented_params_rate ----------------------------------------
-    let undocumented_params_rate = if ex_fn_rd.is_empty() || exports_filtered.is_empty() {
-        None
-    } else {
-        let rates: Vec<f64> = ex_fn_rd
-            .iter()
-            .filter_map(|f| {
-                let text = read(root, f).unwrap_or_default();
-                let ublk = rd_first_block(&text, "usage")?;
-                let params = rd_usage_params(&ublk.0);
-                if params.is_empty() {
-                    return None;
-                }
-                let ablk = rd_first_block(&text, "arguments");
-                let dnames: Vec<String> =
-                    ablk.map(|(c, _)| rd_arg_names(&c)).unwrap_or_default();
-                let undoc = params.iter().filter(|p| !dnames.contains(p)).count();
-                Some(undoc as f64 / params.len() as f64)
-            })
-            .collect();
-        if rates.is_empty() {
-            None
-        } else {
-            Some(rates.iter().sum::<f64>() / rates.len() as f64)
-        }
-    };
+    let undocumented_params_rate =
+        (!undocumented.is_empty()).then(|| undocumented.iter().sum::<f64>() / undocumented.len() as f64);
 
     // ---- 3. value_doc_rate ---------------------------------------------------
-    let value_doc_rate = if ex_fn_rd.is_empty() {
-        None
-    } else {
-        let n = ex_fn_rd
-            .iter()
-            .filter(|f| rd_has_block(&read(root, f).unwrap_or_default(), "value"))
-            .count();
-        Some(n as f64 / ex_fn_rd.len() as f64)
-    };
+    let value_doc_rate = share(n_value, n_exported);
 
     // ---- 4. references_coverage ----------------------------------------------
-    let references_coverage = if n_rd == 0 {
-        None
-    } else {
-        let n = rd_files
-            .iter()
-            .filter(|f| rd_has_block(&read(root, f).unwrap_or_default(), "references"))
-            .count();
-        Some(n as f64 / n_rd as f64)
-    };
+    let references_coverage = share(n_references, rd_files.len());
 
     // ---- 5. roxygen_doc_coverage ----------------------------------------------
-    let roxygen_doc_coverage = if exports_filtered.is_empty() {
-        None
-    } else {
-        let mut all_syms: std::collections::HashSet<&str> = std::collections::HashSet::new();
-        for v in rd_syms.values() {
-            for s in v {
-                all_syms.insert(s.as_str());
-            }
-        }
-        let n = exports_filtered
-            .iter()
-            .filter(|e| all_syms.contains(e.as_str()))
-            .count();
-        Some(n as f64 / exports_filtered.len() as f64)
-    };
+    let n_documented = exports_filtered.iter().filter(|e| documented.contains(**e)).count();
+    let roxygen_doc_coverage = share(n_documented, exports_filtered.len());
 
     // ---- 6. has_readme ----------------------------------------------------------
     let readme = readme_file(files);
