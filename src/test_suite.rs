@@ -57,7 +57,7 @@ pub fn test_suite(root: &Path, files: &[String], suggests: &[String]) -> TestSui
     let texts: Vec<(&String, String)> = files
         .iter()
         .filter(|f| TEST_R_FILE.is_match(f) && !HELPER.is_match(f))
-        .filter_map(|f| crate::read_lossy(root, f).map(|t| (f, t)))
+        .filter_map(|f| crate::read(root, f).map(|t| (f, t)))
         .collect();
     let with = |pick: &dyn Fn(&str, &str) -> bool| -> Vec<&(&String, String)> {
         texts.iter().filter(|(f, t)| pick(f, t)).collect()
@@ -198,7 +198,7 @@ fn collect_blocks<'a>(node: Node<'a>, src: &str, gated: bool, out: &mut Vec<(Nod
 fn skip_wrappers(root: &Path, files: &[String], parser: &mut Parser) -> HashSet<String> {
     let mut out = HashSet::new();
     for f in files.iter().filter(|f| HELPER_R_FILE.is_match(f) || crate::is_r_file(f)) {
-        let Some(src) = crate::read_lossy(root, f) else { continue };
+        let Some(src) = crate::read(root, f) else { continue };
         let Some(tree) = parse(parser, &src) else { continue };
         let root_node = tree.root_node();
         let mut c = root_node.walk();
@@ -222,7 +222,7 @@ fn skip_wrappers(root: &Path, files: &[String], parser: &mut Parser) -> HashSet<
 fn runner_gated(root: &Path, files: &[String], parser: &mut Parser) -> bool {
     let (mut calls, mut gated_calls) = (0usize, 0usize);
     for f in files.iter().filter(|f| SCRIPT.is_match(f)) {
-        let Some(src) = crate::read_lossy(root, f) else { continue };
+        let Some(src) = crate::read(root, f) else { continue };
         let Some(tree) = parse(parser, &src) else { continue };
         let mut st = vec![(tree.root_node(), false)];
         while let Some((n, gated)) = st.pop() {
@@ -248,7 +248,7 @@ pub fn cran_skipped_blocks(root: &Path, files: &[String]) -> BlockCounts {
     let gated = runner_gated(root, files, &mut parser);
     let (mut total, mut skipped) = (0i64, 0i64);
     for f in files.iter().filter(|f| TESTTHAT_TEST.is_match(f)) {
-        let Some(src) = crate::read_lossy(root, f) else { continue };
+        let Some(src) = crate::read(root, f) else { continue };
         let Some(tree) = parse(&mut parser, &src) else { continue };
         let root_node = tree.root_node();
         let mut file_skip = false;

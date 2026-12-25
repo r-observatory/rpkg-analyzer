@@ -146,42 +146,49 @@ fn loc(content: &str) -> usize {
     lines.len()
 }
 
-/// A file's text. None when it is not UTF-8 and may not be text at all.
+/// A file's text. None when it can't be opened, and when it is no text.
 fn read(root: &Path, rel: &str) -> Option<String> {
-    let bytes = std::fs::read(root.join(rel)).ok()?;
-    String::from_utf8(bytes).or_else(|e| decoded(root, rel, e.as_bytes()).ok_or(e)).ok()
+    text_of(root, rel, std::fs::read(root.join(rel)).ok()?)
 }
 
-/// A file's text with any invalid UTF-8 replaced, so a Latin-1 byte cannot hide it.
-fn read_lossy(root: &Path, rel: &str) -> Option<String> {
-    std::fs::read(root.join(rel)).ok().map(|bytes| text_or_lossy(root, rel, bytes))
-}
-
-/// The bytes of the file `rel` as `read_lossy` gives them.
-fn text_or_lossy(root: &Path, rel: &str, bytes: Vec<u8>) -> String {
-    String::from_utf8(bytes).unwrap_or_else(|e| {
-        decoded(root, rel, e.as_bytes()).unwrap_or_else(|| String::from_utf8_lossy(e.as_bytes()).into_owned())
+/// The text of the file `rel`, whose bytes these are. Bytes with a NUL that are not UTF-8 are no text:
+/// they are UTF-16 or a binary file.
+///
+/// Other bytes that are not UTF-8 are read by the Encoding in DESCRIPTION, an Rd file's first by its
+/// own \encoding{}, as R does (.install_package_code_files(), .read_description() and parse_Rd() in
+/// tools, parseNamespaceFile() in base, R 4.6.2). R leaves the bytes as they are when no encoding is
+/// given. Here, and where the encoding is not Latin-1, what is not UTF-8 is replaced, which loses no
+/// name written in ASCII.
+fn text_of(root: &Path, rel: &str, bytes: Vec<u8>) -> Option<String> {
+    let bytes = match String::from_utf8(bytes) {
+        Ok(text) => return Some(text),
+        Err(e) => e.into_bytes(),
+    };
+    if bytes.contains(&0) {
+        return None;
+    }
+    let own = file_ext(rel).eq_ignore_ascii_case("rd").then(|| rd_encoding(&bytes)).flatten();
+    let encoding = own.or_else(|| declared_encoding(root)).unwrap_or_default();
+    Some(if is_latin1(&encoding) {
+        bytes.iter().map(|b| latin1_char(*b)).collect()
+    } else {
+        String::from_utf8_lossy(&bytes).into_owned()
     })
 }
 
-/// The text of a file that is not UTF-8. None for a file that is not DESCRIPTION, NAMESPACE, R code,
-/// help or compiled code: it may not be text.
-///
-/// It is read by the Encoding in DESCRIPTION, an Rd file first by its own \encoding{}, as R does
-/// (.install_package_code_files(), .read_description() and parse_Rd() in tools, parseNamespaceFile()
-/// in base, R 4.6.2). R leaves the bytes as they are when no encoding is given. Here, and where the
-/// encoding is not Latin-1, what is not UTF-8 is replaced, which loses no name written in ASCII.
-fn decoded(root: &Path, rel: &str, bytes: &[u8]) -> Option<String> {
-    let own = match file_ext(rel).to_ascii_lowercase().as_str() {
-        "rd" => rd_encoding(bytes),
-        "r" | "s" | "q" | "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hxx" | "f" | "f90" | "f95" | "f03" | "f08"
-        | "rs" => None,
-        _ if matches!(rel, "DESCRIPTION" | "NAMESPACE") => None,
-        _ => return None,
-    };
-    let encoding = own.or_else(|| declared_encoding(root));
-    let text = citation::decode(bytes, encoding.as_deref());
-    Some(text.unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned()))
+/// Whether iconv() knows Latin-1 or Windows-1252 by this name.
+fn is_latin1(encoding: &str) -> bool {
+    regex!(r"(?i)^\s*(?:latin1|iso[-_]?8859-1|(?:cp|windows-)1252)\s*$").is_match(encoding)
+}
+
+/// The letter of a Latin-1 byte. The bytes that are control characters in ISO 8859-1 are those of
+/// Windows-1252, as in a string R has marked as latin1. Five of them stand for nothing there.
+fn latin1_char(byte: u8) -> char {
+    const FROM_0X80: [char; 32] = [
+        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž', '\u{8f}',
+        '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}', 'ž', 'Ÿ',
+    ];
+    if (0x80..0xa0).contains(&byte) { FROM_0X80[usize::from(byte) - 0x80] } else { char::from(byte) }
 }
 
 /// The Encoding in DESCRIPTION, which can be read before the file is decoded.
@@ -469,16 +476,15 @@ fn metrics_legal(desc: &BTreeMap<String, String>, root: &Path, files: &[String])
         };
         match path {
             None => Some(false),
-            Some(p) => {
-                let content = read_lossy(root, p).unwrap_or_default();
+            Some(p) => read(root, p).map(|content| {
                 if content.trim().is_empty() {
-                    Some(false)
+                    false
                 } else if tokens.iter().any(|t| TEMPLATE_TOKENS.contains(&t.as_str())) {
-                    Some(license_template_complete(&content))
+                    license_template_complete(&content)
                 } else {
-                    Some(true)
+                    true
                 }
-            }
+            }),
         }
     };
 
@@ -490,8 +496,8 @@ fn metrics_legal(desc: &BTreeMap<String, String>, root: &Path, files: &[String])
 struct Port {
     system_requirements_count: Option<i64>,
     cxx_standard_required: Option<String>,
-    nonportable_compiler_flags: i64,
-    nonportable_compiler_flags_json: Vec<String>,
+    /// None when a Makevars could not be read.
+    nonportable_compiler_flags: Option<Vec<String>>,
     min_r_version: Option<String>,
 }
 
@@ -525,8 +531,8 @@ fn metrics_portability(desc: &BTreeMap<String, String>, root: &Path, files: &[St
     let comment_re = regex!(r"^\s*#");
     let mut cxx_standard_required: Option<String> = None;
     let mut found_flags: Vec<String> = Vec::new();
-    for mf in find_files(files, r"^src/Makevars(\.win)?$") {
-        let Some(content) = read(root, mf) else { continue };
+    let makevars = read_all(root, &find_files(files, r"^src/Makevars(\.win)?$"));
+    for content in makevars.iter().flatten() {
         for ln in content.lines() {
             if comment_re.is_match(ln) {
                 continue;
@@ -549,7 +555,6 @@ fn metrics_portability(desc: &BTreeMap<String, String>, root: &Path, files: &[St
             }
         }
     }
-    let nonportable_compiler_flags = found_flags.len() as i64;
 
     // min_r_version: R (>= x.y.z) in Depends
     let min_r_version = desc
@@ -564,8 +569,7 @@ fn metrics_portability(desc: &BTreeMap<String, String>, root: &Path, files: &[St
     Port {
         system_requirements_count,
         cxx_standard_required,
-        nonportable_compiler_flags,
-        nonportable_compiler_flags_json: found_flags,
+        nonportable_compiler_flags: makevars.map(|_| found_flags),
         min_r_version,
     }
 }
@@ -574,6 +578,24 @@ fn metrics_portability(desc: &BTreeMap<String, String>, root: &Path, files: &[St
 
 fn exists(files: &[String], p: &str) -> bool {
     files.iter().any(|f| f == p)
+}
+
+/// Whether one of `answers` is yes. None when none is and one of them is not known.
+fn any_known(answers: impl IntoIterator<Item = Option<bool>>) -> Option<bool> {
+    let mut any = Some(false);
+    for answer in answers {
+        match answer {
+            Some(true) => return answer,
+            Some(false) => {}
+            None => any = None,
+        }
+    }
+    any
+}
+
+/// The text of each file, or None when one of them could not be read.
+fn read_all(root: &Path, paths: &[&str]) -> Option<Vec<String>> {
+    paths.iter().map(|p| read(root, p)).collect()
 }
 
 fn loc_sum(root: &Path, paths: &[&str]) -> usize {
@@ -601,19 +623,13 @@ fn yaml_inline_array(content: &str, key: &str) -> Vec<String> {
 }
 
 /// Distinct (os, r-version) matrix combinations across GHA workflow files.
-fn gha_matrix_breadth(root: &Path, ci_yml: &[&str]) -> i64 {
-    if ci_yml.is_empty() {
-        return 0;
-    }
+/// None when one of them could not be read.
+fn gha_matrix_breadth(root: &Path, ci_yml: &[&str]) -> Option<i64> {
     let pair_re = regex!(r"\{[^}\n]*\bos:\s*[^}\n]+\}");
     let os_re = regex!(r#"\bos:\s*['"]?([^,'"{}\s]+)"#);
     let r_re = regex!(r#"\br(?:-version)?:\s*['"]?([^,'"{}\s]+)"#);
     let mut max_b = 0i64;
-    for f in ci_yml {
-        let Some(content) = read(root, f) else { continue };
-        if content.is_empty() {
-            continue;
-        }
+    for content in read_all(root, ci_yml)? {
         let os_vals = yaml_inline_array(&content, "os");
         let r_vals = yaml_inline_array(&content, "r(?:-version)?");
         let cross = if !os_vals.is_empty() && !r_vals.is_empty() {
@@ -635,7 +651,7 @@ fn gha_matrix_breadth(root: &Path, ci_yml: &[&str]) -> i64 {
         combos.retain(|c| seen.insert(c.clone()));
         max_b = max_b.max(cross.max(combos.len() as i64));
     }
-    max_b
+    Some(max_b)
 }
 
 struct Tests {
@@ -1027,8 +1043,7 @@ fn metrics_docs(
 
     // ---- 7. readme_prose_length --------------------------------------------------
     let readme_prose_length = {
-        readme.map(|p| {
-            let text = read(root, p).unwrap_or_default();
+        readme.and_then(|p| read(root, p)).map(|text| {
             if text.is_empty() {
                 0i64
             } else {
@@ -1052,8 +1067,7 @@ fn metrics_docs(
     let news_structure_quality = {
         // Its Markdown and bullet heuristics say nothing about Rd.
         let npath = news_file.filter(|p| *p != "inst/NEWS.Rd");
-        npath.map(|p| {
-            let text = read(root, p).unwrap_or_default();
+        npath.and_then(|p| read(root, p)).map(|text| {
             if text.trim().is_empty() {
                 0.0
             } else {
@@ -1693,7 +1707,7 @@ fn metrics_meta(desc: &BTreeMap<String, String>, _root: &Path, _files: &[String]
 #[derive(serde::Serialize)]
 struct InstallTimeSideEffectSurface {
     configure_files: Vec<String>,
-    configure_loc: i64,
+    configure_loc: Option<i64>,
     #[serde(rename = "onLoad_file_write")]
     onload_file_write: Option<bool>,
     #[serde(rename = "onLoad_network")]
@@ -1718,7 +1732,7 @@ struct Security {
     dep_constraint_coverage: Option<f64>,
     non_registry_remotes: NonRegistryRemotes,
     secret_pattern_count: i64,
-    compiled_external_lib_exposure: serde_json::Value,
+    compiled_external_lib_exposure: Option<serde_json::Value>,
     bundled_third_party_code: BundledThirdPartyCode,
 }
 
@@ -1800,11 +1814,7 @@ fn metrics_security(desc: &BTreeMap<String, String>, root: &Path, files: &[Strin
         .filter(|n| exists(files, n))
         .map(|s| s.to_string())
         .collect();
-    let configure_loc: i64 = cfg_present
-        .iter()
-        .filter_map(|f| read(root, f))
-        .map(|c| loc(&c) as i64)
-        .sum();
+    let configure_loc = cfg_present.iter().map(|f| read(root, f).map(|c| loc(&c) as i64)).sum();
 
     let install_time_side_effect_surface = InstallTimeSideEffectSurface {
         configure_files: cfg_present,
@@ -1901,26 +1911,21 @@ fn metrics_security(desc: &BTreeMap<String, String>, root: &Path, files: &[Strin
     ];
     let flag_re = regex!(r"-l[A-Za-z][A-Za-z0-9_-]*");
     let ac_re = regex!(r"AC_CHECK_LIB\s*\(\s*([A-Za-z][A-Za-z0-9_-]*)");
+    let present: Vec<&str> = src_cfg_files.into_iter().filter(|f| exists(files, f)).collect();
+    let src_cfg = read_all(root, &present);
     let mut all_libs: Vec<String> = Vec::new();
-    for f in src_cfg_files {
-        if !exists(files, f) {
-            continue;
-        }
-        let Some(content) = read(root, f) else { continue };
-        if content.is_empty() {
-            continue;
-        }
-        for m in flag_re.find_iter(&content) {
+    for content in src_cfg.iter().flatten() {
+        for m in flag_re.find_iter(content) {
             let lib = m.as_str().strip_prefix("-l").unwrap_or(m.as_str());
             all_libs.push(lib.to_string());
         }
-        for c in ac_re.captures_iter(&content) {
+        for c in ac_re.captures_iter(content) {
             all_libs.push(c[1].to_string());
         }
     }
     let mut seen = std::collections::HashSet::new();
     all_libs.retain(|l| seen.insert(l.clone()));
-    let compiled_external_lib_exposure = unbox_str_vec(all_libs);
+    let compiled_external_lib_exposure = src_cfg.map(|_| unbox_str_vec(all_libs));
 
     // 7. bundled_third_party_code
     const KNOWN_VENDORED: &[&str] = &[
@@ -3358,7 +3363,7 @@ fn explain(dir: &str, kind: cli::InputKind) {
         );
     }
     for v in vignettes::vignette_sources(&root, &files) {
-        let run = read_lossy(&root, &v).map(|t| {
+        let run = read(&root, &v).map(|t| {
             let orig = format!("{v}.orig");
             vignettes::classify(&v, &t, files.contains(&orig)).as_str()
         });
@@ -3645,8 +3650,8 @@ fn run() {
     let version = get("Version");
 
     // --- NAMESPACE ---
-    let has_ns = exists(&files, "NAMESPACE");
-    let ns = has_ns.then(|| read(&root, "NAMESPACE")).flatten();
+    let ns = exists(&files, "NAMESPACE").then(|| read(&root, "NAMESPACE")).flatten();
+    let has_ns = ns.is_some();
     let ns = ns.map(|text| parse_namespace(&text, &mut parser)).unwrap_or_default();
     let t_r = std::time::Instant::now();
     let rule = exports::ExportRule::new(&ns.exports, &ns.patterns);
@@ -3675,7 +3680,7 @@ fn run() {
     let exp_params = of_fns(true, |f| f.n_params);
     let news_file = news::news_file(&files);
     let release_notes = news_file.and_then(|p| {
-        let text = read_lossy(&root, p)?;
+        let text = read(&root, p)?;
         news::release_notes(p, &text, &version, &package)
     });
     let ex = metrics_extra(&desc, &root, &files, news_file);
@@ -3756,25 +3761,21 @@ fn run() {
     let in_r_code = |n: i64| r_known.then_some(n);
     let security = metrics_security(&desc, &root, &files, r_known);
     let practices = repo_practices::metrics_repo_practices(&root, &tree_files, kind);
-    let cit = exists(&files, "inst/CITATION").then(|| match std::fs::read(root.join("inst/CITATION")) {
-        Ok(bytes) => citation::read_citation(&bytes, &desc),
-        Err(_) => citation::Citation::parse_error(),
+    let cit = exists(&files, "inst/CITATION").then(|| match read(&root, "inst/CITATION") {
+        Some(text) => citation::read_citation(&text, &desc),
+        None => citation::Citation::parse_error(),
     });
 
     // --- additional static signals ---
     // OpenMP: SystemRequirements, Makevars -fopenmp, or a src #pragma omp / _OPENMP.
-    let uses_openmp = desc
-        .get("SystemRequirements")
-        .map(|s| s.to_lowercase().contains("openmp"))
-        .unwrap_or(false)
-        || find_files(&files, r"^src/Makevars(\.win)?$")
-            .iter()
-            .any(|f| read(&root, f).map(|c| c.contains("-fopenmp")).unwrap_or(false))
-        || files.iter().filter(|f| is_src_file(f)).any(|f| {
-            read(&root, f)
-                .map(|c| c.contains("#pragma omp") || c.contains("_OPENMP"))
-                .unwrap_or(false)
-        });
+    let sysreq_openmp = desc.get("SystemRequirements").is_some_and(|s| s.to_lowercase().contains("openmp"));
+    let has_any = |f: &str, words: &[&str]| read(&root, f).map(|c| words.iter().any(|w| c.contains(w)));
+    let makevars = find_files(&files, r"^src/Makevars(\.win)?$");
+    let uses_openmp = any_known(
+        std::iter::once(Some(sysreq_openmp))
+            .chain(makevars.iter().map(|f| has_any(f, &["-fopenmp"])))
+            .chain(files.iter().filter(|f| is_src_file(f)).map(|f| has_any(f, &["#pragma omp", "_OPENMP"]))),
+    );
 
     let vig = vignettes::vignette_facts(&root, &files);
     let num_demos = find_files(&files, r"^demo/.*\.[Rr]$").len();
@@ -3838,8 +3839,8 @@ fn run() {
         "min_r_version": port.min_r_version,
         "system_requirements_count": port.system_requirements_count,
         "cxx_standard_required": port.cxx_standard_required,
-        "nonportable_compiler_flags": port.nonportable_compiler_flags,
-        "nonportable_compiler_flags_json": port.nonportable_compiler_flags_json,
+        "nonportable_compiler_flags": port.nonportable_compiler_flags.as_ref().map(Vec::len),
+        "nonportable_compiler_flags_json": port.nonportable_compiler_flags,
         "has_vignettes": !vig.sources.is_empty(),
         "vignette_dynamic": vig.dynamic,
         "vignette_eval_gated": vig.eval_gated,

@@ -284,15 +284,25 @@ A name in `export()` is the name R reads: `export(foo)`, `export("foo")`, `expor
 single quotes or backticks kept them, so it matched no function. An argument that is not one name,
 such as `new = old`, stays as it is written.
 
-DESCRIPTION, NAMESPACE, R, Rd and compiled files that are not UTF-8 are read as Latin-1 when
-DESCRIPTION's `Encoding` says so, as R does. An Rd file's own `\encoding{}` comes before it, as in R.
-With any other encoding, or none, the bytes that are not UTF-8 are replaced, which loses no line and
-no name written in ASCII; R keeps such bytes when no encoding is given, and converts from any encoding
-its `iconv()` knows. Up to 0.5.3 this held only in a package whose NAMESPACE was not UTF-8 or had an
-`exportPattern()`. In every other package such a file was skipped: its lines, functions and help page
-did not count, and a DESCRIPTION that was not UTF-8 left the package without a name, a license and
-its other fields. Any other file that is not UTF-8, such as a vignette, a README or a Makevars, may
-be no text at all and is still skipped in the line counts.
+A file that is not UTF-8 is read as Latin-1 when DESCRIPTION's `Encoding` says so, as R does. An Rd
+file's own `\encoding{}` comes before it, as in R. The names are `latin1`, `ISO-8859-1`,
+`ISO8859-1`, `ISO_8859-1`, `CP1252` and `windows-1252`, in any case, and all of them give the bytes
+0x80 to 0x9F the letters of Windows-1252, as R does when it shows a string marked as latin1. With any
+other encoding, or none, the bytes that are not UTF-8 are replaced, which loses no line and no name
+written in ASCII; R keeps such bytes when no encoding is given, and converts from any encoding its
+`iconv()` knows.
+
+A file that is not UTF-8 and holds a NUL byte is no text: it is UTF-16 or a binary file. Its lines
+count nowhere. Where a figure is about one file, or a few, and one of them could not be read, it is
+null: `readme_prose_length`, `news_structure_quality`, `news_up_to_date`, `license_file_completeness`,
+`cxx_standard_required`, `nonportable_compiler_flags`, `compiled_external_lib_exposure`,
+`configure_loc` in `install_time_side_effect_surface`, `ci_matrix_breadth`, `n_exports`, and, when no
+other file says yes, `uses_openmp` and `ci_pr_gated`.
+
+Up to 0.5.3 only DESCRIPTION, NAMESPACE, R, Rd and compiled files were read so, and only in a package
+whose NAMESPACE was not UTF-8 or had an `exportPattern()`. Most figures skipped any other file that was
+not UTF-8: its lines and functions did not count, a Makevars gave no flag, library or standard, a
+README had 0 words, and a DESCRIPTION left the package without a name, a license and its other fields.
 
 What each figure counts:
 
@@ -502,15 +512,14 @@ from `roxygen_doc_coverage`. An `\alias`, `\value` or `\references` in a comment
 
 ### Citation file and references
 
-`has_citation` is `inst/CITATION` in the release. The file is decoded as UTF-8, or Latin-1 when
-DESCRIPTION declares it, parsed and never evaluated. `citation_read` is `literal`, `meta` (it
-reads DESCRIPTION fields through `meta$`), `needs_eval` (any other call, assignment or free
-symbol) or `parse_error`. `citation_n_entries`, `citation_bibtype` (JSON array, lowercase),
-`citation_kind` (`publication` or `software_only`), `citation_dois` (JSON array, normalised)
-and `citation_venue` (JSON array of `jss`, `rjournal`, `joss`, `other`; CRAN package and Zenodo
-DOIs are no venue). An empty DOI list claims "no DOI" only on `literal` and `meta` reads; a
-`needs_eval` read with none leaves both NULL. `has_rd_bibliography` is `inst/REFERENCES.bib` or
-`inst/REFERENCES.R` in the release.
+`has_citation` is `inst/CITATION` in the release. The file is parsed and never evaluated.
+`citation_read` is `literal`, `meta` (it reads DESCRIPTION fields through `meta$`), `needs_eval`
+(any other call, assignment or free symbol) or `parse_error`. `citation_n_entries`,
+`citation_bibtype` (JSON array, lowercase), `citation_kind` (`publication` or `software_only`),
+`citation_dois` (JSON array, normalised) and `citation_venue` (JSON array of `jss`, `rjournal`,
+`joss`, `other`; CRAN package and Zenodo DOIs are no venue). An empty DOI list claims "no DOI"
+only on `literal` and `meta` reads; a `needs_eval` read with none leaves both NULL.
+`has_rd_bibliography` is `inst/REFERENCES.bib` or `inst/REFERENCES.R` in the release.
 
 ### README, NEWS and vignettes
 

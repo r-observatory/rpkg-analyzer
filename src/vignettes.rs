@@ -45,7 +45,7 @@ pub fn vignette_sources(root: &Path, files: &[String]) -> Vec<String> {
         .iter()
         .filter(|f| is_candidate(f))
         // An unreadable Sweave source still counts by its extension, so vignette_facts can say unknown.
-        .filter(|f| is_source(f, &super::read_lossy(root, f).unwrap_or_default()))
+        .filter(|f| is_source(f, &super::read(root, f).unwrap_or_default()))
         .cloned()
         .collect()
 }
@@ -205,7 +205,7 @@ pub fn vignette_facts(root: &Path, files: &[String]) -> VignetteFacts {
     let sources = vignette_sources(root, files);
     let mut runs = Vec::new();
     for s in &sources {
-        let Some(text) = super::read_lossy(root, s) else {
+        let Some(text) = super::read(root, s) else {
             return VignetteFacts { sources, dynamic: None, eval_gated: None };
         };
         let orig = format!("{s}.orig");

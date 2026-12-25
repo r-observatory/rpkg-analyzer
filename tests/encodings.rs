@@ -1,4 +1,4 @@
-// Which files that are not UTF-8 are decoded, and by which encoding.
+// How files that are not UTF-8 are read: by which encoding, and which are no text.
 mod common;
 use common::*;
 use serde_json::{json, Value};
@@ -106,12 +106,16 @@ fn documented(encoding: &str, rd_line: &str) -> Value {
 
 #[test]
 fn an_rd_file_is_decoded_by_its_own_encoding_first() {
-    // parse_Rd() in R 4.6.2 finds the alias café in the first five and not in the others.
+    // parse_Rd() in R 4.6.2 finds the alias café in the first nine and not in the others.
     for (encoding, line) in [
         ("Encoding: latin1\n", ""),
         ("", "\\encoding{latin1}"),
         ("Encoding: UTF-8\n", "\\encoding{latin1}"),
         ("Encoding: UTF-8\n", "  \\encoding{ISO-8859-1} % by hand"),
+        ("Encoding: iso8859-1\n", ""),
+        ("", "\\encoding{ISO_8859-1}"),
+        ("", "\\encoding{CP1252}"),
+        ("", "\\encoding{Windows-1252}"),
         ("Encoding: latin1\n", "% \\encoding{UTF-8}"),
     ] {
         assert_eq!(documented(encoding, line), 1.0, "{encoding}{line}");
@@ -121,19 +125,104 @@ fn an_rd_file_is_decoded_by_its_own_encoding_first() {
     }
 }
 
+/// A package with an é in every file of text it has.
+fn with_an_accent_everywhere(encoding: &str, write: fn(&str) -> Vec<u8>) -> Tree {
+    let texts = [
+        ("DESCRIPTION", format!("{DESC}{encoding}SystemRequirements: é\n")),
+        ("README.md", "# é\n\nfour words in all\n".into()),
+        ("NEWS.md", "# fixpkg 1.0.0\n\n- é\n\n# fixpkg 0.9.0\n\n- b\n".into()),
+        ("LICENSE", "YEAR: 2020\nCOPYRIGHT HOLDER: é\n".into()),
+        ("configure", "# é\nLIBS=-lz\n".into()),
+        ("src/Makevars", "# é\nCXX_STD = CXX17\nPKG_CXXFLAGS = -fopenmp -O3\nPKG_LIBS = -lgsl\n".into()),
+        ("src/Makevars.win", "# é\nPKG_CXXFLAGS = -ffast-math\n".into()),
+        ("src/Makevars.in", "# é\nPKG_LIBS = -lblosc\n".into()),
+        ("vignettes/a.Rnw", "é\n<<>>=\n1\n@\n".into()),
+        ("vignettes/b.Rmd", "é %\\VignetteEngine{knitr::rmarkdown}\n".into()),
+        ("inst/CITATION", "bibentry(\"Article\", title = \"é\", doi = \"10.1/a\")\n".into()),
+        ("inst/www/a.html", "<p>é</p>\n<p>b</p>\n".into()),
+        ("tests/a.Rout.save", "é\nb\n".into()),
+        ("data/datalist", "é: one two\n".into()),
+        (".github/workflows/a.yaml", "# é\non: pull_request\n".into()),
+    ];
+    let files: Vec<(&str, Vec<u8>)> = texts.iter().map(|(path, text)| (*path, write(text))).collect();
+    tree_bytes(&files.iter().map(|(path, bytes)| (*path, bytes.as_slice())).collect::<Vec<_>>())
+}
+
 #[test]
-fn only_text_that_r_reads_is_decoded() {
-    let with = |files: &[(&str, &[u8])]| {
-        let mut all: Vec<(&str, &[u8])> = vec![("DESCRIPTION", DESC.as_bytes())];
-        all.extend(files);
-        summary(&tree_bytes(&all), "release")["loc_total"].clone()
-    };
-    let bytes: &[u8] = b"a \xe9\nb\n";
-    // A file of some other kind may not be text at all.
-    assert_eq!(with(&[("tests/saved.bin", bytes), ("src/data.dat", bytes), ("man/figures/f.webp", bytes)]), 0);
-    for file in ["R/a.R", "R/a.r", "R/a.S", "R/a.q", "man/a.Rd", "tests/a.R", "src/a.c", "src/a.h", "src/a.cpp", "src/a.f", "src/a.f95"] {
-        assert_eq!(with(&[(file, bytes)]), 2, "{file}");
+fn every_file_of_text_is_read() {
+    let declared = "Encoding: latin1\n";
+    assert_eq!(comparable(&with_an_accent_everywhere(declared, latin1)), comparable(&with_an_accent_everywhere(declared, utf8)));
+    for encoding in [declared, ""] {
+        let s = summary(&with_an_accent_everywhere(encoding, latin1), "release");
+        for (column, value) in [
+            ("uses_openmp", json!(true)),
+            ("cxx_standard_required", json!("C++17")),
+            ("nonportable_compiler_flags_json", json!(["-O3", "-ffast-math"])),
+            ("compiled_external_lib_exposure", json!(["gsl", "blosc", "z"])),
+            ("readme_prose_length", json!(6)),
+            ("news_structure_quality", json!(1.0)),
+            ("news_up_to_date", json!(true)),
+            ("citation_read", json!("literal")),
+            ("loc_vignettes", json!(5)),
+            ("vignette_dynamic", json!(true)),
+            ("num_vignettes", json!(2)),
+            ("datasets", json!(["one", "two"])),
+            ("ci_pr_gated", json!(true)),
+        ] {
+            assert_eq!(s[column], value, "{column}, {encoding}");
+        }
+        assert_eq!(s["install_time_side_effect_surface"]["configure_loc"], 2);
+        assert_eq!(s["all_languages"]["html"], 2);
+        assert_eq!(s["all_languages"]["save"], 2);
     }
+}
+
+/// UTF-16 as Windows programs write it.
+fn utf16(text: &str) -> Vec<u8> {
+    "\u{feff}".chars().chain(text.chars()).collect::<String>().encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
+#[test]
+fn a_file_that_is_no_text_has_no_figure() {
+    let header = utf16("#define A 1\r\n#define B 2\r\n");
+    let t = tree_bytes(&[
+        ("DESCRIPTION", DESC.as_bytes()), ("R/a.R", b"f <- function() 1\n"), ("src/a.h", b"int a;\n"),
+        ("src/resource.h", &header), ("inst/extdata/x.q", b"\x01\x00\xe9\n\n\n"), ("tests/saved.bin", b"\x00\xff\n"),
+    ]);
+    let s = summary(&t, "release");
+    assert_eq!((&s["loc_src"], &s["loc_tests"]), (&json!(1), &json!(0)));
+    assert_eq!(s["all_languages"], json!({"(none)": 3, "R": 1, "h": 1}));
+
+    let packed = utf16("License: MIT\n");
+    let mut files: Vec<(&str, &[u8])> = vec![("DESCRIPTION", b"Package: fixpkg\nVersion: 1.0.0\nLicense: MIT + file LICENSE\n")];
+    files.extend(["NAMESPACE", "LICENSE", "README.md", "NEWS.md", "configure", "src/Makevars", ".github/workflows/a.yaml"].map(|f| (f, packed.as_slice())));
+    let s = summary(&tree_bytes(&files), "release");
+    for column in [
+        "license_file_completeness", "readme_prose_length", "news_structure_quality", "news_up_to_date", "uses_openmp",
+        "cxx_standard_required", "nonportable_compiler_flags", "nonportable_compiler_flags_json", "compiled_external_lib_exposure",
+        "ci_matrix_breadth", "ci_pr_gated", "n_exports",
+    ] {
+        assert_eq!(s[column], Value::Null, "{column}");
+    }
+    assert_eq!(s["install_time_side_effect_surface"]["configure_loc"], Value::Null);
+}
+
+#[test]
+fn a_nul_in_text_that_is_utf_8_changes_nothing() {
+    let t = tree_bytes(&[("DESCRIPTION", DESC.as_bytes()), ("R/a.R", b"f <- function() 1 # \0\ng <- function() f()\n")]);
+    let s = summary(&t, "release");
+    assert_eq!((&s["loc_r"], &s["net_n_edges"]), (&json!(2), &json!(1)));
+}
+
+#[test]
+fn latin1_has_the_letters_of_windows_1252() {
+    // As R shows a field it has marked as latin1. 0x81 is no letter there either.
+    let desc = b"Package: fixpkg\nVersion: 1.0.0\nEncoding: latin1\nTitle: \x80 \x8a \x92 \x9f \xe9 \x81\n";
+    let t = tree_bytes(&[("DESCRIPTION", desc), ("R/a.R", b"\x8a <- function() 1\n")]);
+    let recs = records(&t, "release");
+    let find = |rec: &str| recs.iter().find(|r| r["rec"] == rec).expect("a record");
+    assert_eq!(find("dcf")["Title"], "€ Š ’ Ÿ é \u{81}");
+    assert_eq!(find("function")["name"], "Š");
 }
 
 #[test]
