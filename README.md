@@ -495,12 +495,13 @@ Whose a function is follows R's own search, in this order:
 2. A name that is an argument of a function around the call, or a variable of one, is left out. A
    variable counts from where it gets its value: `names <- names(x)` calls the `names` of base, and
    `for (t in x)` hides `t` in the loop and after it. A default finds what the body defines. A variable
-   that is plainly no function does not count, since R passes over it: a constant, a formula, `x[1]`, the
-   result of arithmetic, a comparison or logic, and what `c()`, `list()`, `paste()`, `paste0()`,
-   `data.frame()`, `matrix()`, `character()`, `numeric()`, `logical()`, `integer()`, `vector()` or
-   `new.env()` gives. The variable of a loop is none where the loop runs over constants, `1:n`,
-   `seq_len()` or `seq_along()`. The methods in `setRefClass(methods = list(...))` find each other. Those
-   added later by `A$methods()`, and those of the class it extends, are not followed.
+   that is plainly no function does not count, since R passes over it: a constant, a formula, `x[1]`,
+   the result of arithmetic, a comparison or logic (but not `!!x`, where rlang puts what `x` holds),
+   and what `c()`, `list()`, `paste()`, `paste0()`, `data.frame()`, `matrix()`, `character()`,
+   `numeric()`, `logical()`, `integer()`, `vector()` or `new.env()` gives. `names(t) <- v`, `dim(t) <-
+   v` and the like leave it one. The variable of a loop is none where the loop runs over constants,
+   `1:n`, `seq_len()` or `seq_along()`. The methods in `setRefClass(methods = list(...))` find each
+   other. Those added later by `A$methods()`, and those of the class it extends, are not followed.
 3. The package's own functions are left out: what the top level of the code assigns, also inside an
    `if`, by `assign()` or by `setGeneric()`. So is a name that `export()` lists and nothing defines,
    such as a function in `R/sysdata.rda`, unless a package that is imported whole may have it.

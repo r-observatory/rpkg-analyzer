@@ -43,7 +43,7 @@ impl ExternalCalls {
 
         let owner = |name| -> Owner {
             let has = |p: &str| R_FUNCTIONS[p].contains(name);
-            if code.own.contains(name) {
+            if code.defines(name) {
                 return Owner::Own;
             }
             let (imported, is_open) = imports.find(name);
@@ -56,7 +56,7 @@ impl ExternalCalls {
                 Owner::Own
             } else if has("base") {
                 if NEW_IN_BASE.contains(name) && !is_sure { Owner::Unknown(Some("base")) } else { Owner::Of("base", name) }
-            } else if code.made.contains(name) {
+            } else if code.makes(name) {
                 Owner::Own
             } else {
                 match attached.iter().find(|p| has(p)) {

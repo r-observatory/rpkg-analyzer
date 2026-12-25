@@ -122,6 +122,14 @@ fn a_name_the_function_itself_has_is_left_out() {
         // A default is evaluated when the function has begun.
         "function(x, y = sd(x)) { sd <- function(z) z; y }",
         "function(x, y = sd(x)) { sd <- make(x); y }",
+        // What had the name before is changed, and may be a function.
+        "{ sd <- make(x); names(sd) <- y; sd(x) }",
+        "{ names(sd) <- y; sd <- 1; sd(x) }",
+        "{ sd <- 1; attr(sd, 'a') <- y; sd <- make(x); sd(x) }",
+        "{ sd <- make(x); g <- function() names(sd) <<- y; sd(x) }",
+        // rlang puts what y holds here.
+        "{ sd <- !!y; sd(x) }",
+        "{ sd <- !!y; environment(sd) <- x; sd(x) }",
         // One it uses in calling itself.
         "{ sd <- function(n) if (n > 0) sd(n - 1) }",
         "{ `sd<-` <- function(x, value) x; sd(x) <- 1 }",
@@ -159,6 +167,15 @@ fn a_name_the_function_does_not_have_is_counted() {
         "{ sd <- integer(3); sd(x) }",
         "{ sd <- vector('list', 3); sd(x) }",
         "{ sd <- new.env(); sd(x) }",
+        // It stays none with names and the like.
+        "{ sd <- c(x, y); names(sd) <- y; sd(x) }",
+        "{ sd <- 1; dim(sd) <- y; levels(sd) = y; sd(x) }",
+        "{ sd <- list(); y -> attr(sd, 'a'); sd(x) }",
+        "{ sd <- list(); names(attr(sd, 'a')) <- y; sd(x) }",
+        "{ sd <- list(); names(sd)[2] <- y; sd(x) }",
+        "{ names(sd) <- sd <- c(x, y); sd(x) }",
+        "{ sd <- c(x, y); g <- function() names(sd) <<- y; sd(x) }",
+        "for (sd in 1:3) { names(sd) <- y; sd(x) }",
         // A loop gives its variable a value when it begins, and here one that is no function.
         "{ sd(x); for (sd in x) y }",
         "for (sd in sd(x)) y",
@@ -207,6 +224,34 @@ fn what_the_code_defines_at_the_top_level_is_its_own() {
         names("", &format!("{values}f <- function(x) t(sd(nchar(x)))\n")),
         ["base c", "base data.frame", "base nchar", "base print", "base t", "stats sd"]
     );
+    // It may be given names later, and in another file.
+    let of_files = |files: &[(&str, &str)]| {
+        let (_, records) = of(&tree(&[&[("DESCRIPTION", DESC)], files].concat()), "release");
+        records.iter().map(|r| format!("{} {}", r["package"], r["functions"])).collect::<Vec<_>>()
+    };
+    let f = "f <- function(x) t(x)\n";
+    let base = [r#""base" {"c":2,"names<-":1,"t":1}"#];
+    assert_eq!(of_files(&[("R/a.R", &format!("t <- c(1, 2)\nnames(t) <- c(\"a\", \"b\")\n{f}"))]), base);
+    for (value, change) in [("R/a.R", "R/b.R"), ("R/b.R", "R/a.R")] {
+        let files = [(value, "t <- c(1, 2)\n"), (change, "names(t) <- c(\"a\", \"b\")\n"), ("R/c.R", f)];
+        assert_eq!(of_files(&files), base, "{value}");
+    }
+    // A function that is changed is one, and a copy of another package's is the package's own.
+    for value in ["", "t <- make()\n"] {
+        let all = of_files(&[("R/a.R", value), ("R/b.R", "environment(t) <- baseenv()\n"), ("R/c.R", f)]);
+        assert!(all.iter().all(|r| !r.contains("\"t\"")), "{value}: {all:?}");
+    }
+    // What a function does to it by <<- is the same from any file.
+    let g = "f <- function(x) c(t(x), sd(x))\n";
+    for (values, change, expected) in [
+        ("t <- sd <- c(1, 2)\n", "g <- function(y) names(t) <<- names(sd) <<- y\n", [r#""base" {"c":2,"names<-":2,"t":1}"#, r#""stats" {"sd":1}"#].as_slice()),
+        ("t <- sd <- NULL\n", "g <- function(y) t <<- sd <<- y\n", &[r#""base" {"c":1}"#]),
+    ] {
+        assert_eq!(of_files(&[("R/a.R", &format!("{values}{change}{g}"))]), expected);
+        for files in [[("R/a.R", values), ("R/b.R", change)], [("R/a.R", change), ("R/b.R", values)]] {
+            assert_eq!(of_files(&[&files[..], &[("R/c.R", g)]].concat()), expected, "{files:?}");
+        }
+    }
     // What local() makes stays there, and a value is no function.
     assert_eq!(names("", "local({\n  own <- function(x) x\n  own(1)\n})\nf <- function(x) own(x)\n"), ["base local", "? own"]);
     assert_eq!(names("", "own <- NULL\nf <- function(x) own(x)\n"), ["? own"]);
