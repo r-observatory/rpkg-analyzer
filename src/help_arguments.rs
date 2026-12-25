@@ -54,10 +54,11 @@ fn described(arguments: &str) -> BTreeSet<String> {
     items.flat_map(|item| item.split(',').map(crate::rd_pages::rd_unescape).collect::<Vec<_>>()).collect()
 }
 
-/// How much work the parser may do for one \usage, in hundreds of its steps. When R cannot parse the
-/// text it begins again for every line it leaves out and tries all that follow, so the work grows
-/// with the square of the lines and more. This is enough for one such line among 150 or ten among
-/// 50, and for 600 KB that R can parse. Beyond it the arguments of the page are not known.
+/// How much work the parser may do for one \usage, in hundreds of its steps and in KB it reads: a
+/// long comment is one step. When R cannot parse the text it begins again for every line it leaves
+/// out and tries all that follow, so the work grows with the square of the lines and more. This is
+/// enough for one such line among 150 or ten among 50, and for 600 KB that R can parse. Beyond it the
+/// arguments of the page are not known.
 const MOST_WORK: usize = 20_000;
 
 /// The arguments of the calls in \usage. None when it would take too long to say.
@@ -93,7 +94,7 @@ fn shown(usage: &str, r: &mut Parser) -> Option<BTreeSet<String>> {
 /// Adds the arguments of the calls in `code`. False, and nothing added, when R cannot parse it. None
 /// when no work is left.
 fn add_calls(code: &str, r: &mut Parser, work: &mut usize, names: &mut BTreeSet<String>) -> Option<bool> {
-    *work = work.checked_sub(1)?;
+    *work = work.checked_sub(1 + code.len() / 1000)?;
     // The parser goes on after an error, which can take it far longer than the code before.
     let mut go_on = |state: &ParseState| {
         *work = work.saturating_sub(1);

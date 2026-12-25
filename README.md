@@ -471,7 +471,7 @@ read as `tools::checkDocFiles()` reads them in R 4.6.2:
 - `...` does not count. R's check asks for it, and it passes over pages with `\keyword{internal}`,
   which count here.
 - A line R cannot parse shows none. A page whose `\usage` or `\arguments` never closes gives no
-  figure, and neither does a `\usage` with so many such lines that reading it would take too long.
+  figure, and neither does a `\usage` that such lines make too long to read.
 - Some rare forms are not read as R reads them: `f(x) -> y`; `if`, `for`, `while`, `function`,
   parentheses and braces outside a call; an empty place, as in `x[i, ]`; `pkg::f(x)`, at which R's
   check stops; a line that begins with `;`; an `#ifdef` inside another; an `\item` from a

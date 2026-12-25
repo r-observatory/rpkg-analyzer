@@ -291,3 +291,13 @@ fn a_usage_of_too_many_lines_r_cannot_parse_gives_no_share() {
     let took = started.elapsed().as_secs();
     assert!(took < 60, "took {took} s");
 }
+
+#[test]
+fn a_usage_whose_lines_join_a_comment_is_given_up_in_time() {
+    // The first line is no R code, and each line joined to it makes its comment longer.
+    let long = format!("a b # c\n{}f(x)", format!("{}\n", "a".repeat(200)).repeat(20_000));
+    let started = std::time::Instant::now();
+    assert_eq!(share(&long, X), Value::Null);
+    let took = started.elapsed().as_secs();
+    assert!(took < 20, "took {took} s");
+}
