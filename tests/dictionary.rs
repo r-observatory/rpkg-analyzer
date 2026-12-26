@@ -97,6 +97,28 @@ fn dataset_fields_in_the_code() -> BTreeSet<String> {
     fields.into_iter().collect()
 }
 
+/// dataset_fields_in_the_code() reads the names of the fields as they stand in the code. Where the name is
+/// put together, or handed over in a variable, only a fixture shows it.
+#[test]
+fn a_dataset_field_whose_name_is_not_in_the_code_has_a_fixture() {
+    let (code, _) = include_str!("../src/rds.rs").split_once("#[cfg(test)]\nmod tests").expect("the unit tests");
+    let all = |pattern: &str| -> Vec<&str> {
+        Regex::new(pattern).unwrap().captures_iter(code).map(|c| c.get(1).unwrap().as_str()).collect()
+    };
+    let lists = all(r"for (k) in \[[^\]]+\] \{[^\[\]]+\brec\[k\] =").len();
+    let mut keys = all(r#"\b(?:rec|out|r)\[([^"\]][^\]]*)\]\s*=[^=]"#);
+    keys.sort();
+    let known = [
+        r#"format!("{side}_mean_{suffix}")"#, // row_mean_min and the others, of each matrix among the fixtures
+        "k",
+        "k",
+        "k",
+        "key", // layer_min and layer_max, of raster_layer
+    ];
+    assert_eq!(keys, known, "a new one needs a fixture with its fields, and then a line here");
+    assert_eq!(keys.iter().filter(|k| **k == "k").count(), lists, "each k runs over a list of names that is read");
+}
+
 /// The rows of a CSV file in which every value is in quotes.
 fn quoted_rows(text: &str) -> Vec<Vec<String>> {
     let mut rows = vec![Vec::new()];
