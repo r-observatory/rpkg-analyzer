@@ -1,0 +1,26 @@
+name: figures
+on:
+  push:
+    branches: [trial-figures]
+permissions:
+  contents: read
+jobs:
+  figures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          set -euo pipefail
+          mkdir -p d/cran d/bioc d/feed
+          t() { gh api "repos/r-observatory/$1/releases" --jq "[.[]|select(.tag_name|startswith(\"$2\"))][0].tag_name"; }
+          gh release download "$(t cran-code-metrics metrics-)" --repo r-observatory/cran-code-metrics --pattern cran-code-metrics.db.zst -D d/cran &
+          gh release download "$(t bioc-code-metrics metrics-)" --repo r-observatory/bioc-code-metrics --pattern bioc-code-metrics.db -D d/bioc &
+          gh release download "$(gh api repos/r-observatory/cran-feed/releases/latest --jq .tag_name)" --repo r-observatory/cran-feed --pattern '*.db' -D d/feed &
+          wait
+          zstd -d --rm d/cran/cran-code-metrics.db.zst; ls -la d/*
+          python3 -I figures/figures.py | tee figures.txt
+      - uses: actions/upload-artifact@v4
+        with: { name: figures, path: figures.txt }
