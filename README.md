@@ -41,7 +41,7 @@ This page describes the `main` branch. Where a release differs, the text says up
 the older rule held: "up to 0.5.3" means that 0.5.3 still has it. 0.5.5 differs from 0.5.4 only in
 `n_missing_leading`, `n_missing_trailing`, `max_missing_run`, `crs_epsg`, `dt_indices`, `n_nan`,
 `n_infinite_pos` and `n_infinite_neg` of the data sets and in `compiled_external_lib_exposure`,
-`sysreq_has_java`, `comment_lines_src` and `translations` of the summary.
+`sysreq_has_java`, `comment_lines_src`, `comment_lines_tests` and `translations` of the summary.
 
 ## Usage
 
@@ -452,11 +452,11 @@ nodes per code line).
 `blank_lines_r/src/tests`, `comment_lines_r/src/tests`, `rel_space_r/src/tests`
 (blank / total), `indentation` (dominant space width, `-1` for tabs).
 
-`comment_lines_src` counts the lines that begin with a comment, or lie in a block comment, in C, C++,
-Rust and Fortran. In fixed form Fortran (`.f`, `.for`, `.f77`) `c`, `C` and `*` in the first column begin
-one, and in free form (`.f90`, `.f95`, `.f03`, `.f08`) only `!` does. Up to 0.5.4 Rust counted nothing,
-of Fortran only `.f`, `.f90` and `.f95` were read, and all three as fixed form, so that `call` and
-`contains` in the first column were comments. `comment_lines_tests` still goes by that older rule.
+`comment_lines_src` and `comment_lines_tests` count the lines that begin with a comment, or lie in a
+block comment, in R, C, C++, Rust and Fortran files. In fixed form Fortran (`.f`, `.for`, `.f77`) `c`, `C`
+and `*` in the first column begin one, and in free form (`.f90`, `.f95`, `.f03`, `.f08`) only `!` does. Up
+to 0.5.4 Rust counted nothing, of Fortran only `.f`, `.f90` and `.f95` were read, and all three as fixed
+form, so that `call` and `contains` in the first column were comments.
 
 ### Call network
 
@@ -636,9 +636,12 @@ has its place too, and `x |> f(y = _)` is read as `f(y = x)`.
 `sysreq_has_java` is about Java, and up to 0.5.4 JavaScript set it too.
 
 `compiled_external_lib_exposure` holds the names after `-l` in `src/Makevars` (`.win`, `.in`, `.ucrt`)
-and the configure files, and the first argument of `AC_CHECK_LIB()`. The `-l` has to begin a word, and
-the options every autoconf script knows (`-libdir`, `-libexecdir`, `-localedir`, `-localstatedir`) are
-no libraries. Up to 0.5.4 pieces of `--libdir` and other options were among the names.
+and the configure files, and the first argument of `AC_CHECK_LIB()`, where it is written without brackets.
+The `-l` has to begin a word. No libraries are: the comparisons `-lt` and `-le` of the shell, `-ld`, `-lib`,
+`-libs`, `-ldflags` and `-lang`, the options every autoconf script knows (`-libdir`, `-libexecdir`,
+`-localedir`, `-localstatedir`), and an option of `ls`, `grep` or `wc`. A name may hold a dot or a plus
+(`glib-2.0`, `stdc++`) and ends before a variable. Up to 0.5.4 pieces of `--libdir` and other options were
+among the names, and a name ended at its first dot or plus.
 
 ### Translations
 
