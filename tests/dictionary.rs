@@ -11,20 +11,14 @@ type Column = (String, String);
 
 const HEADER: [&str; 6] = ["table_name", "column_name", "description", "unit", "null_means", "source"];
 
-/// README.md gives a place among the values, and a text or a factor gets the number of its missing values.
-const GAPS: &str = "the README and the code disagree on it for text and factors";
-
 /// The fields without a row in dictionary.csv, and why.
-const NOT_DESCRIBED: [(&str, &str, &str); 9] = [
+const NOT_DESCRIBED: [(&str, &str, &str); 6] = [
     ("summary", "package", "each stream fills this column itself"),
     ("summary", "version", "each stream fills this column itself"),
     ("dependency", "package", "no table has it: dep_list of code_summary holds the names"),
     ("export", "symbol", "no table has it"),
     ("external_call", "reasons", "no table has it"),
     ("external_call", "could_be", "no table has it"),
-    ("dataset", "n_missing_leading", GAPS),
-    ("dataset", "n_missing_trailing", GAPS),
-    ("dataset", "max_missing_run", GAPS),
 ];
 
 /// What the tables `datasets` and `dataset_versions` take of a dataset record, both with its name.

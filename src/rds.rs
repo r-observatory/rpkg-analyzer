@@ -986,32 +986,39 @@ fn describe_attrs(pairs: &[(String, &Node)], out: &mut Value, extra: &[&str]) {
     }
 }
 
-/// Authority code from a WKT string, taken from the last ID[...] clause.
+/// The EPSG code of the coordinate system a WKT string describes.
 ///
-/// WKT2 nests ID clauses (the datum and the ellipsoid carry their own), and the
-/// one describing the CRS itself is the outermost, which is written last.
+/// WKT nests codes: the base system, the method, the unit and the axes may each
+/// carry one. The one of the system itself is an ID (WKT2) or an AUTHORITY
+/// (WKT1) that is a direct part of the outermost element. Up to 0.5.4 the last
+/// ID anywhere was taken, which for a system without a code was the one of its
+/// unit, and an AUTHORITY was not read.
 fn wkt_epsg(wkt: &str) -> Option<i64> {
-    let mut found = None;
-    let mut rest = wkt;
-    while let Some(i) = rest.find("ID[") {
-        let tail = &rest[i + 3..];
-        let end = match tail.find(']') {
-            Some(e) => e,
-            None => break,
-        };
-        let body = &tail[..end];
-        let mut parts = body.splitn(2, ',');
-        let auth = parts.next().unwrap_or("").trim().trim_matches('"');
-        if auth.eq_ignore_ascii_case("EPSG") {
-            if let Some(code) = parts.next() {
-                if let Ok(n) = code.trim().trim_matches('"').parse::<i64>() {
-                    found = Some(n);
+    let mut depth = 0usize;
+    // A quote inside a name is written twice, which leaves and enters it again.
+    let mut quoted = false;
+    for (i, c) in wkt.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            _ if quoted => {}
+            ']' => depth = depth.saturating_sub(1),
+            '[' => {
+                depth += 1;
+                let word = wkt[..i].trim_end().rsplit(|c: char| !c.is_ascii_alphabetic()).next().unwrap_or("");
+                if depth != 2 || !["ID", "AUTHORITY"].iter().any(|k| word.eq_ignore_ascii_case(k)) {
+                    continue;
+                }
+                let mut parts = wkt[i + 1..].split([',', ']']).map(|p| p.trim().trim_matches('"'));
+                if parts.next().is_some_and(|authority| authority.eq_ignore_ascii_case("EPSG")) {
+                    if let Some(code) = parts.next().and_then(|code| code.parse().ok()) {
+                        return Some(code);
+                    }
                 }
             }
+            _ => {}
         }
-        rest = &tail[end..];
     }
-    found
+    None
 }
 
 /// Coordinate-reference and extent fields for a geometry column.
@@ -1071,8 +1078,8 @@ fn spatial_fields(col: &Node, o: &mut Value) {
                         }
                     }
                     "wkt" => {
-                        // The authority code is the LAST thing in a WKT2 string,
-                        // so it has to be read before truncating: sf's own nc
+                        // The code of the system itself is the LAST thing in a
+                        // WKT string, so it has to be read before truncating: sf's own nc
                         // example names its CRS "NAD27" rather than "EPSG:4267",
                         // and the only 4267 in the object is that trailing ID.
                         if let Some(code) = wkt_epsg(first) {
@@ -2694,8 +2701,14 @@ fn profile_columns(cols: &[&Node], names: &[String]) -> Option<Profile> {
             // missing is its own field, and counting them here as well made a
             // column of five values with one missing report five distinct
             // values and one missing, which cannot both be true.
+            // Any value ends a run of missing ones. Up to 0.5.4 only a number
+            // did, so text and factors had the number of their missing values
+            // in all three fields.
             if !missing {
                 uniq.insert(h);
+                seen_present = true;
+                cur_missing_run = 0;
+                n_missing_trailing = 0;
             }
             if missing {
                 n_missing += 1;
@@ -2718,9 +2731,6 @@ fn profile_columns(cols: &[&Node], names: &[String]) -> Option<Profile> {
                 }
                 n_missing_trailing += 1;
             } else if is_num {
-                seen_present = true;
-                cur_missing_run = 0;
-                n_missing_trailing = 0;
                 let v = match &col.val {
                     Val::Reals { vals, .. } => vals[i],
                     Val::Ints { vals, .. } => vals[i] as f64,
@@ -3508,7 +3518,7 @@ fn describe(
                 // proj4 string, and files in the wild carry either.
                 // `srs` carries whichever form the file was written with: an
                 // authority string on the short path, full WKT on the long one.
-                if let Some(t) = attr_text(&pairs, "srs", 4000) {
+                if let Some(t) = attr_text(&pairs, "srs", usize::MAX) {
                     if !t.is_empty() {
                         rec["crs_input"] = json!(t.chars().take(128).collect::<String>());
                         if let Some(rest) = t.strip_prefix("EPSG:") {
@@ -3719,7 +3729,8 @@ fn describe(
                 rec["dt_key"] = json!(cols);
             }
         }
-        if let Some(ix) = attr(&pairs, "index") {
+        // A tsibble has an attribute of the same name, which says something else.
+        if let Some(ix) = attr(&pairs, "index").filter(|_| class.iter().any(|c| c == "data.table")) {
             // Each secondary index is an attribute of its own on that node,
             // named after the columns it covers and prefixed to keep it out of
             // the way of anything reading names.
@@ -4019,7 +4030,7 @@ fn describe(
                 "col_min", "col_max", "mean", "median", "q1", "q3",
                 "n_true", "n_false", "min_nchar", "max_nchar", "n_blank",
                 "level_counts", "level_counts_truncated", "n_infinite",
-                "max_infinite", "min_infinite",
+                "max_infinite", "min_infinite", "n_infinite_pos", "n_infinite_neg", "n_nan",
                 "n_zero", "p_zero",
                 "sd", "sort_order", "is_integer_valued", "n_missing_leading", "n_missing_trailing", "max_missing_run",
                 "n_outliers", "n_outliers_low", "n_outliers_high", "mode_value", "mode_share", "skewness", "kurtosis",
@@ -5853,6 +5864,20 @@ mod tests {
         assert_eq!(s(g, "crs_input"), "NAD27", "which is not an EPSG string");
         assert_eq!(s(g, "geom_type"), "MULTIPOLYGON");
         assert_eq!(g["n_geometries"], 100);
+    }
+
+    #[test]
+    fn a_wkt_text_gives_the_code_of_its_outermost_element_only() {
+        let old_form = r#"GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.25,AUTHORITY["EPSG","7030"]],
+            AUTHORITY["EPSG","6326"]],UNIT["degree",0.01,AUTHORITY["EPSG","9122"]],AUTHORITY["EPSG","4326"]]"#;
+        assert_eq!(wkt_epsg(old_form), Some(4326));
+        // A system with a shift to WGS 84 is wrapped around the one that has the code.
+        let bound = r#"BOUNDCRS[SOURCECRS[GEOGCRS["a",ID["EPSG",4313]]],TARGETCRS[GEOGCRS["b",ID["EPSG",4326]]],
+            ABRIDGEDTRANSFORMATION["c",PARAMETER["d",0,ID["EPSG",8607]]]]"#;
+        assert_eq!(wkt_epsg(bound), None);
+        assert_eq!(wkt_epsg(r#"PROJCRS["a",ID["ESRI",102003]]"#), None, "a code of another register");
+        assert_eq!(wkt_epsg(r#"PROJCRS["ID[""EPSG"",1]",ID["EPSG",2154]]"#), Some(2154), "a name is no element");
+        assert_eq!(wkt_epsg(r#"]],ID["EPSG""#), None);
     }
 
     #[test]
