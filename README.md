@@ -29,11 +29,17 @@ tar -xzf jsonlite_1.8.8.tar.gz
 ./rpkg-analyzer jsonlite --input-kind release > jsonlite.ndjson
 ```
 
+From 0.5.5 `dictionary.csv` lies beside the binary, under the same checksum. It says in plain words what
+each column means that the three data streams above make of the records, with its unit and what NULL
+stands for. Columns that a stream fills itself are described there, not here. `tests/dictionary.rs` fails
+where a field has no row in the file, or a row no field, and lists the fields left out with the reason.
+
 On another system, build it with a current Rust: `cargo build --release --locked` leaves it
 at `target/release/rpkg-analyzer`.
 
 This page describes the `main` branch. Where a release differs, the text says up to which version
-the older rule held: "up to 0.5.3" means that 0.5.3 still has it.
+the older rule held: "up to 0.5.3" means that 0.5.3 still has it. 0.5.5 writes the same records as
+0.5.4, byte for byte apart from `analyzer_version`.
 
 ## Usage
 
