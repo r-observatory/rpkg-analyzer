@@ -53,6 +53,12 @@ fn the_name_of_a_library_may_hold_a_dot_and_a_plus() {
 }
 
 #[test]
+fn a_library_in_the_default_of_a_shell_variable_counts() {
+    let text = "PKG_LIBS=\"${PKG_LIBS:--lodbc}\"\n./configure --lz --libdir=x\nOS=${OS:-linux}\n";
+    assert_eq!(column("compiled_external_lib_exposure", &[("configure", text)]), "odbc");
+}
+
+#[test]
 fn javascript_is_not_java() {
     let java = |text: &str| {
         let desc = format!("{DESC}SystemRequirements: {text}\n");

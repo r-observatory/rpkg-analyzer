@@ -1926,10 +1926,11 @@ fn metrics_security(desc: &BTreeMap<String, String>, root: &Path, files: &[Strin
         "configure.ac",
         "configure.in",
     ];
-    // A flag begins a word: the "-l" inside "--libdir" or the pattern "*-linux*" is none. After one of
-    // the commands named here it is an option of that command, as in "ls -la".
+    // A flag begins a word: the "-l" inside "--libdir" or the pattern "*-linux*" is none. In the shell the
+    // default of a variable begins one too: "${LIBS:--lz}" has a flag and "${OS:-linux}" has none. After
+    // one of the commands named here it is an option of that command, as in "ls -la".
     let flag_re =
-        regex!(r"(?:^|[^A-Za-z0-9_*-])((?:ls|[ef]?grep|wc)[ \t]+)?-l([A-Za-z][A-Za-z0-9_.+-]*)");
+        regex!(r"(?:^|[^A-Za-z0-9_*:-]|:-)((?:ls|[ef]?grep|wc)[ \t]+)?-l([A-Za-z][A-Za-z0-9_.+-]*)");
     // What other options leave, none of which is the name of a library: the comparisons -lt and -le of
     // the shell, -ld, -lib, -libs, -ldflags and -lang, and those that every script of autoconf takes with
     // one hyphen too, -libdir and the like.
