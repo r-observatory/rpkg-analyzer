@@ -8,7 +8,8 @@ for eco,path in (('cran','d/cran/cran-code-metrics.db'),('bioc','d/bioc/bioc-cod
     print('\n#########',eco)
     if eco=='cran':
         db.execute("attach ? as f",(feed[0],)); print('packages cols',[r[1] for r in q("pragma f.table_info(packages)")])
-        db.execute("create temp table cur as select s.* from cran_code_summary s join f.packages p on p.package=s.package and p.version=s.version")
+        db.execute("create temp table cur as select s.* from cran_code_summary s join (select package,max(released||' '||printf('%09d',rowid)) k from cran_code_summary where released is not null group by package) m on m.package=s.package and m.k=s.released||' '||printf('%09d',s.rowid) join f.packages p on p.name=s.package and coalesce(p.is_archived,0)=0")
+        print('feed current',q("select count(*) from f.packages where coalesce(is_archived,0)=0")[0])
     else:
         db.execute("create temp table cur as select s.* from bioc_code_summary s join (select package,max(rowid) r from bioc_code_summary group by package) m on m.r=s.rowid")
     db.execute("create index temp.ci on cur(package)")
