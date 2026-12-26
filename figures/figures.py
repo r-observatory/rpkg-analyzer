@@ -52,7 +52,6 @@ for eco,path in (('cran','d/cran/cran-code-metrics.db'),('bioc','d/bioc/bioc-cod
             return [ (i if isinstance(i,str) else (i.get('package') or i.get('name') or '')) .split('(')[0].strip() for i in j]
         except Exception: return [t.split('(')[0].strip() for t in s.split(',') if t.strip()]
     tot=no=sure=0; who=C.Counter(); pk=set(); pk2=set()
-    whole={a:set(names(b)) for a,b in q("select package,imports_whole from cur")} 
     for a,b in q("select package,imports from cur where n_external_calls is not null"):
         for i in names(b):
             if not i or i=='R': continue

@@ -22,5 +22,6 @@ jobs:
           wait
           zstd -d --rm d/cran/cran-code-metrics.db.zst; ls -la d/*
           python3 -I figures/figures.py | tee figures.txt
-      - uses: actions/upload-artifact@v4
+      - if: always()
+        uses: actions/upload-artifact@v4
         with: { name: figures, path: figures.txt }
