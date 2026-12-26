@@ -1926,18 +1926,25 @@ fn metrics_security(desc: &BTreeMap<String, String>, root: &Path, files: &[Strin
         "configure.ac",
         "configure.in",
     ];
-    // A flag begins a word: the "-l" inside "--libdir" is none.
-    let flag_re = regex!(r"(?:^|[^A-Za-z0-9_-])-l([A-Za-z][A-Za-z0-9_-]*)");
-    // Options every script of autoconf takes with one hyphen too: -libdir and the like.
-    const AUTOCONF_OPTIONS: [&str; 4] = ["ibdir", "ibexecdir", "ocaledir", "ocalstatedir"];
-    let ac_re = regex!(r"AC_CHECK_LIB\s*\(\s*([A-Za-z][A-Za-z0-9_-]*)");
+    // A flag begins a word: the "-l" inside "--libdir" or the pattern "*-linux*" is none. After one of
+    // the commands named here it is an option of that command, as in "ls -la".
+    let flag_re =
+        regex!(r"(?:^|[^A-Za-z0-9_*-])((?:ls|[ef]?grep|wc)[ \t]+)?-l([A-Za-z][A-Za-z0-9_.+-]*)");
+    // What other options leave, none of which is the name of a library: the comparisons -lt and -le of
+    // the shell, -ld, -lib, -libs, -ldflags and -lang, and those that every script of autoconf takes with
+    // one hyphen too, -libdir and the like.
+    const OPTIONS: [&str; 11] =
+        ["t", "e", "d", "ib", "ibs", "dflags", "ang", "ibdir", "ibexecdir", "ocaledir", "ocalstatedir"];
+    let ac_re = regex!(r"AC_CHECK_LIB\s*\(\s*([A-Za-z][A-Za-z0-9_.+-]*)");
     let present: Vec<&str> = src_cfg_files.into_iter().filter(|f| exists(files, f)).collect();
     let src_cfg = read_all(root, &present);
     let mut all_libs: Vec<String> = Vec::new();
     for content in src_cfg.iter().flatten() {
         for c in flag_re.captures_iter(content) {
-            if !AUTOCONF_OPTIONS.contains(&&c[1]) {
-                all_libs.push(c[1].to_string());
+            // A full stop behind the name ends a sentence.
+            let lib = c[2].trim_end_matches('.');
+            if c.get(1).is_none() && !OPTIONS.contains(&lib) {
+                all_libs.push(lib.to_string());
             }
         }
         for c in ac_re.captures_iter(content) {
@@ -2956,7 +2963,7 @@ fn metrics_ast(
 enum Lang {
     R,
     C,
-    Fortran,
+    FixedFortran,
     FreeFortran,
     Rust,
     Rd,
@@ -2991,20 +2998,12 @@ fn lang_of(path: &str) -> Lang {
     match path.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
         "r" => Lang::R,
         "c" | "cc" | "cpp" | "cxx" | "h" | "hpp" | "hxx" => Lang::C,
-        "f" | "f90" | "f95" => Lang::Fortran,
-        "rd" => Lang::Rd,
-        _ => Lang::Other,
-    }
-}
-
-/// The same for a file under src/, where Rust counts and the form of a Fortran
-/// file decides whether a letter in its first column begins a comment.
-fn src_lang_for_comments(path: &str) -> Lang {
-    match path.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
-        "f" | "for" | "f77" => Lang::Fortran,
+        // The form decides whether a letter in the first column begins a comment.
+        "f" | "for" | "f77" => Lang::FixedFortran,
         "f90" | "f95" | "f03" | "f08" => Lang::FreeFortran,
         "rs" => Lang::Rust,
-        _ => lang_of(path),
+        "rd" => Lang::Rd,
+        _ => Lang::Other,
     }
 }
 
@@ -3024,7 +3023,7 @@ fn line_stats(content: &str, lang: Lang) -> (i64, i64) {
         let is_comment = match lang {
             Lang::R => t.starts_with('#'),
             Lang::Rd => t.starts_with('%'),
-            Lang::Fortran => {
+            Lang::FixedFortran => {
                 t.starts_with('!') || matches!(line.chars().next(), Some('c' | 'C' | '*'))
             }
             Lang::FreeFortran => t.starts_with('!'),
@@ -3121,14 +3120,14 @@ struct WhiteSpace {
 }
 
 fn metrics_whitespace(root: &Path, files: &[String]) -> WhiteSpace {
-    let lines_of = |wanted: fn(&str) -> bool, lang: fn(&str) -> Lang| -> (i64, i64, i64) {
+    let lines_of = |wanted: fn(&str) -> bool| -> (i64, i64, i64) {
         let (mut blank, mut comment, mut total) = (0i64, 0i64, 0i64);
         for f in files {
             if !wanted(f) || is_noncode(f) {
                 continue;
             }
             let Some(c) = read(root, f) else { continue };
-            let (b, cm) = line_stats(&c, lang(f));
+            let (b, cm) = line_stats(&c, lang_of(f));
             blank += b;
             comment += cm;
             total += loc(&c) as i64;
@@ -3136,9 +3135,9 @@ fn metrics_whitespace(root: &Path, files: &[String]) -> WhiteSpace {
         (blank, comment, total)
     };
     let rel = |blank: i64, total: i64| (total > 0).then(|| blank as f64 / total as f64);
-    let (br, cr, tr) = lines_of(is_r_file, lang_of);
-    let (bs, cs, ts) = lines_of(|f| f.starts_with("src/"), src_lang_for_comments);
-    let (bt, ct, tt) = lines_of(|f| f.starts_with("tests/"), lang_of);
+    let (br, cr, tr) = lines_of(is_r_file);
+    let (bs, cs, ts) = lines_of(|f| f.starts_with("src/"));
+    let (bt, ct, tt) = lines_of(|f| f.starts_with("tests/"));
     WhiteSpace {
         blank_lines_r: br,
         comment_lines_r: cr,
