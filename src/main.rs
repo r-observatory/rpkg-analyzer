@@ -1926,15 +1926,27 @@ fn metrics_security(desc: &BTreeMap<String, String>, root: &Path, files: &[Strin
         "configure.ac",
         "configure.in",
     ];
-    let flag_re = regex!(r"-l[A-Za-z][A-Za-z0-9_-]*");
-    let ac_re = regex!(r"AC_CHECK_LIB\s*\(\s*([A-Za-z][A-Za-z0-9_-]*)");
+    // A flag begins a word: the "-l" inside "--libdir" or the pattern "*-linux*" is none. In the shell the
+    // default of a variable begins one too: "${LIBS:--lz}" has a flag and "${OS:-linux}" has none. After
+    // one of the commands named here it is an option of that command, as in "ls -la".
+    let flag_re =
+        regex!(r"(?:^|[^A-Za-z0-9_*:-]|:-)((?:ls|[ef]?grep|wc)[ \t]+)?-l([A-Za-z][A-Za-z0-9_.+-]*)");
+    // What other options leave, none of which is the name of a library: the comparisons -lt and -le of
+    // the shell, -ld, -lib, -libs, -ldflags and -lang, and those that every script of autoconf takes with
+    // one hyphen too, -libdir and the like.
+    const OPTIONS: [&str; 11] =
+        ["t", "e", "d", "ib", "ibs", "dflags", "ang", "ibdir", "ibexecdir", "ocaledir", "ocalstatedir"];
+    let ac_re = regex!(r"AC_CHECK_LIB\s*\(\s*([A-Za-z][A-Za-z0-9_.+-]*)");
     let present: Vec<&str> = src_cfg_files.into_iter().filter(|f| exists(files, f)).collect();
     let src_cfg = read_all(root, &present);
     let mut all_libs: Vec<String> = Vec::new();
     for content in src_cfg.iter().flatten() {
-        for m in flag_re.find_iter(content) {
-            let lib = m.as_str().strip_prefix("-l").unwrap_or(m.as_str());
-            all_libs.push(lib.to_string());
+        for c in flag_re.captures_iter(content) {
+            // A full stop behind the name ends a sentence.
+            let lib = c[2].trim_end_matches('.');
+            if c.get(1).is_none() && !OPTIONS.contains(&lib) {
+                all_libs.push(lib.to_string());
+            }
         }
         for c in ac_re.captures_iter(content) {
             all_libs.push(c[1].to_string());
@@ -2952,7 +2964,9 @@ fn metrics_ast(
 enum Lang {
     R,
     C,
-    Fortran,
+    FixedFortran,
+    FreeFortran,
+    Rust,
     Rd,
     Other,
 }
@@ -2985,18 +2999,22 @@ fn lang_of(path: &str) -> Lang {
     match path.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
         "r" => Lang::R,
         "c" | "cc" | "cpp" | "cxx" | "h" | "hpp" | "hxx" => Lang::C,
-        "f" | "f90" | "f95" => Lang::Fortran,
+        // The form decides whether a letter in the first column begins a comment.
+        "f" | "for" | "f77" => Lang::FixedFortran,
+        "f90" | "f95" | "f03" | "f08" => Lang::FreeFortran,
+        "rs" => Lang::Rust,
         "rd" => Lang::Rd,
         _ => Lang::Other,
     }
 }
 
 /// (blank, comment) line counts for one file, language-aware. Approximate:
-/// comment detection handles line comments plus C block comments.
+/// comment detection handles line comments plus C and Rust block comments.
 fn line_stats(content: &str, lang: Lang) -> (i64, i64) {
     let mut blank = 0i64;
     let mut comment = 0i64;
     let mut in_block = false;
+    let mut rust_depth = 0usize;
     for line in content.lines() {
         let t = line.trim();
         if t.is_empty() {
@@ -3006,8 +3024,17 @@ fn line_stats(content: &str, lang: Lang) -> (i64, i64) {
         let is_comment = match lang {
             Lang::R => t.starts_with('#'),
             Lang::Rd => t.starts_with('%'),
-            Lang::Fortran => {
+            Lang::FixedFortran => {
                 t.starts_with('!') || matches!(line.chars().next(), Some('c' | 'C' | '*'))
+            }
+            Lang::FreeFortran => t.starts_with('!'),
+            Lang::Rust => {
+                if rust_depth > 0 || t.starts_with("/*") {
+                    rust_depth = rust_block_depth(t, rust_depth);
+                    true
+                } else {
+                    t.starts_with("//")
+                }
             }
             Lang::C => {
                 if in_block {
@@ -3033,6 +3060,27 @@ fn line_stats(content: &str, lang: Lang) -> (i64, i64) {
         }
     }
     (blank, comment)
+}
+
+/// How many block comments of Rust are open behind a line that begins in one:
+/// they nest. Reading stops where the last one closes.
+fn rust_block_depth(line: &str, mut depth: usize) -> usize {
+    let mut rest = line.as_bytes();
+    while let [_, tail @ ..] = rest {
+        if rest.starts_with(b"/*") {
+            depth += 1;
+            rest = &rest[2..];
+        } else if rest.starts_with(b"*/") {
+            depth -= 1;
+            if depth == 0 {
+                break;
+            }
+            rest = &rest[2..];
+        } else {
+            rest = tail;
+        }
+    }
+    depth
 }
 
 /// Indentation style over R/ files: -1 for tabs, else the modal space width, 0 if none.
@@ -3751,7 +3799,7 @@ fn run() {
     // Structured SystemRequirements.
     let sysreq = desc.get("SystemRequirements").cloned().unwrap_or_default();
     let sysreq_lc = sysreq.to_lowercase();
-    let sysreq_has_java = sysreq_lc.contains("java");
+    let sysreq_has_java = sysreq_lc.replace("javascript", "").contains("java");
     let sysreq_has_gnu_make = sysreq_lc.contains("gnu make") || sysreq_lc.contains("gnumake");
     let sysreq_components: Vec<String> = sysreq
         .split([',', '\n'])
@@ -3822,15 +3870,15 @@ fn run() {
 
     let ships = contents::contents(&root, &files);
 
-    // Translations: language codes from po/*.po|.pot filenames (e.g. R-de.po -> de).
+    // Translations: language codes from po/*.po filenames (e.g. R-de.po -> de). A .pot file is the
+    // template with the untranslated messages, and is named after the package.
+    let code_of_language = regex!(r"^[A-Za-z]{2,3}(?:_[A-Za-z0-9]{2,4})?(?:@[A-Za-z]+)?$");
     let mut translations: Vec<String> = files
         .iter()
-        .filter(|f| f.starts_with("po/") && (f.ends_with(".po") || f.ends_with(".pot")))
-        .filter_map(|f| {
-            let base = f.rsplit('/').next()?;
-            let stem = base.trim_end_matches(".pot").trim_end_matches(".po");
-            Some(stem.rsplit('-').next().unwrap_or(stem).to_string())
-        })
+        .filter(|f| f.starts_with("po/"))
+        .filter_map(|f| f.rsplit('/').next()?.strip_suffix(".po")?.rsplit('-').next())
+        .filter(|code| code_of_language.is_match(code))
+        .map(str::to_string)
         .collect();
     translations.sort();
     translations.dedup();

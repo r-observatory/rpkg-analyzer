@@ -29,11 +29,19 @@ tar -xzf jsonlite_1.8.8.tar.gz
 ./rpkg-analyzer jsonlite --input-kind release > jsonlite.ndjson
 ```
 
+From 0.5.5 `dictionary.csv` lies beside the binary, under the same checksum. It says in plain words what
+each column means that the three data streams above make of the records, with its unit and what NULL
+stands for. Columns that a stream fills itself are described there, not here. `tests/dictionary.rs` fails
+where a field has no row in the file, or a row no field, and lists the fields left out with the reason.
+
 On another system, build it with a current Rust: `cargo build --release --locked` leaves it
 at `target/release/rpkg-analyzer`.
 
 This page describes the `main` branch. Where a release differs, the text says up to which version
-the older rule held: "up to 0.5.3" means that 0.5.3 still has it.
+the older rule held: "up to 0.5.3" means that 0.5.3 still has it. 0.5.5 differs from 0.5.4 only in
+`n_missing_leading`, `n_missing_trailing`, `max_missing_run`, `crs_epsg`, `dt_indices`, `n_nan`,
+`n_infinite_pos` and `n_infinite_neg` of the data sets and in `compiled_external_lib_exposure`,
+`sysreq_has_java`, `comment_lines_src`, `comment_lines_tests` and `translations` of the summary.
 
 ## Usage
 
@@ -185,8 +193,8 @@ Past those, every field is conditional, on the type of the column and on what it
 - Numeric columns (`integer`, `numeric`, and `Date` and `POSIXct`, which are numbers underneath) add `col_min`, `col_max`, `mean`, `n_zero` and `p_zero` where at least one value is finite; `median`, `q1` and `q3` beside them where the column is also no longer than 5000000 values, past which holding a second sorted copy of it to take quantiles from stops being worth the memory; `sd` and `sort_order` (`ascending`, `descending`, `constant`, `unsorted`) where at least two values are finite; `skewness` and `kurtosis` where at least three are and the spread is not zero, which is 1,749 of 1,752 numeric columns; `n_outliers` with `n_outliers_low` and `n_outliers_high`, counted against the fences a boxplot would draw, where the quartiles are apart and something falls outside them, which is 820 of 1,752; `mode_value` with `mode_share` where the column has between 2 and 20 distinct values and the commonest of them is at least a fifth of the column; and `is_integer_valued`, only ever `true`, on a double column whose values are all whole, which is 37 of 1,752. On `integer` columns `sort_order` held 245 times in 248.
 - Logical columns add `n_true` and `n_false`, and carry no `col_min` or `col_max`: a range of 0 to 1 says nothing that the counts do not.
 - Character columns add `min_nchar` and `max_nchar` where at least one value is present, and `n_blank` only where some value is the empty string, which was 2 of 33 character columns.
-- Doubles add `n_infinite` only where the column holds an infinity, and then `n_infinite_pos`, `n_infinite_neg`, `max_infinite` and `min_infinite` for whichever end runs off; and `n_nan` only where some missing value is a NaN arithmetic produced rather than an NA nobody recorded. `n_missing` counts R's NA and a NaN alike, because `is.na()` does, and `n_nan` is the part of it that is the second kind.
-- Missingness has a position as well as a count, and only where there is any: `max_missing_run` where the column has a missing value at all, with `n_missing_leading` and `n_missing_trailing` where a run reaches the respective end. A column with nothing missing carries none of the three, which separates a column that starts late from one that is unreliable throughout without writing three zeroes against every complete column in the corpus.
+- Doubles add `n_infinite` only where the column holds an infinity, and then `n_infinite_pos`, `n_infinite_neg`, `max_infinite` and `min_infinite` for whichever end runs off; and `n_nan` only where some missing value is a NaN arithmetic produced rather than an NA nobody recorded. `n_missing` counts R's NA and a NaN alike, because `is.na()` does, and `n_nan` is the part of it that is the second kind. Up to 0.5.4 a vector outside a frame had `n_infinite` without `n_nan`, `n_infinite_pos` and `n_infinite_neg`.
+- Missingness has a position as well as a count, and only where there is any: `max_missing_run` where the column has a missing value at all, with `n_missing_leading` and `n_missing_trailing` where a run reaches the respective end. A column with nothing missing carries none of the three, which separates a column that starts late from one that is unreliable throughout without writing three zeroes against every complete column in the corpus. Up to 0.5.4 only a number ended a run, so for text and factors each of the three held the number of missing values.
 - Factors add `is_factor`, which at this depth is written only where it is true, and `n_levels` and `levels`, `level_counts` where any level is used, `is_ordered` only where the factor is ordered, and `levels_truncated` or `level_counts_truncated` where there are more than 50 to list. `is_factor` and `n_levels` are the two that survive to `structural` depth, since neither needs a value read, and `structural` is the one depth that writes `is_factor` when it is false. Neither survives to `reduced`.
 - A column holding a matrix of its own adds `cell_nrow` and `cell_ncol`, which is why it holds more values than the frame has rows. A geometry column adds the spatial fields listed further down.
 - Whatever was written beside the values comes through as well where it is there: `label`, `comment`, `units` and `attrs_other`.
@@ -206,7 +214,7 @@ An object with values but no columns (a vector, a matrix, an array, a sparse mat
 
 Matrices say how they are held rather than only how big they are: `matrix_shape` (`general`, `symmetric`, `triangular`, `diagonal`, `positive-definite`), `matrix_storage` (`dense`, `packed`, `column-compressed`, `row-compressed`, `triplet`, `diagonal`), `matrix_value_type` (`double`, `logical`, `integer`, `complex`, or `pattern` for a matrix that stores only where its entries are), `matrix_uplo` (which triangle a symmetric or triangular matrix keeps), `matrix_diag`, and for a sparse one `n_stored` and `density`. A grid of two dimensions or more also carries a six number summary of each margin's means, `row_mean_min` through `row_mean_max` with `row_mean_sd`, and the same for `col_mean_*`: a grid whose row means spread widely while its column means barely move is saying where its structure is, which one summary over every cell cannot say.
 
-Containers with a reader of their own report what makes them that kind of thing. Time series and indexed series: `ts_start`, `ts_end`, `ts_frequency`, `ts_span`, and for zoo, xts, tsibble and the Rmetrics series `index_class`, `index_start`, `index_end`, `index_n`, `index_delta`, `index_regular`, `index_span`, `index_n_gaps`, `index_max_gap`, `index_tz`. Spatial objects (sf, sp, and the sfc geometry columns inside a frame, where `is_geometry` marks the column): `is_spatial`, `bbox`, `crs_epsg`, `crs_input`, `crs_wkt`, `geom_type`, `n_geometries`, `geom_dimension`, and `n_empty` for geometries that are present and hold nothing, since they count as rows and draw as nothing. Raster and terra grids: `n_layers`, `layer_names`, `layer_min`, `layer_max`, `resolution`, `nodata_value`, `in_memory`. Graphs: `n_vertices`, `n_edges`, `directed`. data.table: `dt_key` and `dt_indices`, the closest thing such a table has to a primary key. Grouped dplyr frames: `is_grouped`, `group_vars`, `n_groups`. Lists: `elements`, `element_names`, `element_class` or `element_classes`, `element_lens`, `element_len_min`, `element_len_max`, `element_len_total`, `max_depth`, `n_empty_slots` (a list of four with two of them NULL is not the list its length suggests), and for a list of frames the inner `inner_names`, `inner_ncol`, `inner_nrow_total`. Bioconductor S4 containers report their dimensions from the assay or element-metadata slot they keep them in.
+Containers with a reader of their own report what makes them that kind of thing. Time series and indexed series: `ts_start`, `ts_end`, `ts_frequency`, `ts_span`, and for zoo, xts and the Rmetrics series `index_class`, `index_start`, `index_end`, `index_n`, `index_delta`, `index_regular`, `index_span`, `index_n_gaps`, `index_max_gap`, `index_tz`. A tsibble has none of these: it is read as the table it is, whose times are a column. Spatial objects (sf, sp, and the sfc geometry columns inside a frame, where `is_geometry` marks the column): `is_spatial`, `bbox`, `crs_epsg`, `crs_input`, `crs_wkt`, `geom_type`, `n_geometries`, `geom_dimension`, and `n_empty` for geometries that are present and hold nothing, since they count as rows and draw as nothing. `crs_epsg` is the code of the coordinate system itself: the one in `crs_input`, or the `ID` or `AUTHORITY` directly in the outermost element of the WKT. Up to 0.5.4 it was the last `ID` anywhere in the WKT, for a system without a code the one of its unit (9001, 9122), and `AUTHORITY` was not read. Raster and terra grids: `n_layers`, `layer_names`, `layer_min`, `layer_max`, `resolution`, `nodata_value`, `in_memory`. Graphs: `n_vertices`, `n_edges`, `directed`. data.table: `dt_key` and `dt_indices`, the closest thing such a table has to a primary key. Up to 0.5.4 `dt_indices` was also written for a tsibble, whose `index` attribute is another thing. Grouped dplyr frames: `is_grouped`, `group_vars`, `n_groups`. Lists: `elements`, `element_names`, `element_class` or `element_classes`, `element_lens`, `element_len_min`, `element_len_max`, `element_len_total`, `max_depth`, `n_empty_slots` (a list of four with two of them NULL is not the list its length suggests), and for a list of frames the inner `inner_names`, `inner_ncol`, `inner_nrow_total`. Bioconductor S4 containers report their dimensions from the assay or element-metadata slot they keep them in.
 
 Whatever no reader consumes by name is still reported rather than dropped, because dropping it would say it was not there. `label`, `comment` and `units` come through as text when they hold text, and `attrs_other` names every remaining attribute with the kind and the length of each, plus its values or its two ends when they are short enough to be worth having.
 
@@ -444,6 +452,12 @@ nodes per code line).
 `blank_lines_r/src/tests`, `comment_lines_r/src/tests`, `rel_space_r/src/tests`
 (blank / total), `indentation` (dominant space width, `-1` for tabs).
 
+`comment_lines_src` and `comment_lines_tests` count the lines that begin with a comment, or lie in a
+block comment, in R, C, C++, Rust and Fortran files. In fixed form Fortran (`.f`, `.for`, `.f77`) `c`, `C`
+and `*` in the first column begin one, and in free form (`.f90`, `.f95`, `.f03`, `.f08`) only `!` does. Up
+to 0.5.4 Rust counted nothing, of Fortran only `.f`, `.f90` and `.f95` were read, and all three as fixed
+form, so that `call` and `contains` in the first column were comments.
+
 ### Call network
 
 Syntactic R call graph (an edge is one function calling another function of the
@@ -618,6 +632,22 @@ has its place too, and `x |> f(y = _)` is read as `f(y = x)`.
 ### SystemRequirements
 
 `uses_openmp`, `sysreq_has_java`, `sysreq_has_gnu_make`, `sysreq_components`.
+
+`sysreq_has_java` is about Java, and up to 0.5.4 JavaScript set it too.
+
+`compiled_external_lib_exposure` holds the names after `-l` in `src/Makevars` (`.win`, `.in`, `.ucrt`)
+and the configure files, and the first argument of `AC_CHECK_LIB()`, where it is written without brackets.
+The `-l` has to begin a word. No libraries are: the comparisons `-lt` and `-le` of the shell, `-ld`, `-lib`,
+`-libs`, `-ldflags` and `-lang`, the options every autoconf script knows (`-libdir`, `-libexecdir`,
+`-localedir`, `-localstatedir`), and an option of `ls`, `grep` or `wc`. A name may hold a dot or a plus
+(`glib-2.0`, `stdc++`) and ends before a variable. Up to 0.5.4 pieces of `--libdir` and other options were
+among the names, and a name ended at its first dot or plus.
+
+### Translations
+
+`translations` holds the languages of the `.po` files in `po/`: what follows the last hyphen of the name,
+where it has the form of a language code. Up to 0.5.4 the template (`.pot`) counted too, and gave the
+name of the package.
 
 ### Tests
 
