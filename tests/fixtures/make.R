@@ -604,6 +604,20 @@ z <- complex(real = 1:10, imaginary = 10:1)
 z[c(2, 5, 9)] <- NA
 sv(data.frame(z = z, r = as.raw(1:10)), "complex_missing")
 
+# One object for each field no file of pkg/ has, so that tests/dictionary.rs
+# meets every field of a dataset record. None of them needs a package. They are
+# kept out of pkg/, whose records and sketches the unit tests count.
+d <- "tests/fixtures/fields/data"
+dir.create(d, recursive = TRUE, showWarnings = FALSE)
+sv(list(data.frame(a = 1:2, b = 3:4), data.frame(a = 1:2, c = c("x", "y"))), "frames_that_differ", 2)
+sv(factor(sprintf("l%02d", 1:60)), "many_levels", 2)
+sv(matrix(c(1, NaN, NA, Inf, -Inf, 2), nrow = 2), "nan_and_infinite", 2)
+sv(c("a", "", "b"), "blank_text", 2)
+sv(as.POSIXlt(c("2020-01-01", "2021-06-30"), tz = "UTC"), "broken_down_times", 2)
+sv(structure(data.frame(a = 1:3), class = c("rowwise_df", "tbl_df", "tbl", "data.frame")), "by_row", 2)
+sv(structure(1:4, index = as.Date("2020-01-01") + c(0, 2, 1, 3), class = "zoo"), "index_unsorted", 2)
+sv(structure(1:4, index = as.Date("2020-01-01") + c(0, 1, 1, 2), class = "zoo"), "index_repeats", 2)
+
 # Objects near the depth the stack of the first thread could hold, for
 # tests/deep.rs. They are kept out of pkg/, where the unit tests read every
 # file on a test thread's two megabytes.
